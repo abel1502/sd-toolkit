@@ -16,8 +16,7 @@
 - `TagEditorWidget` UX:
   - Undo and redo
   - Customizable sorting/structuring of the displayed tags
-- A widget for distributing tags between characters?
-- A grid view widget or something
+- A widget for distributing tags between characters
 - AI-toolkit config generation?
   - Generalize under one abstraction, perhaps?
   - Support multiple datasets in both cases
