@@ -9,6 +9,7 @@
   import type { ImageButton, MarkStyle } from "./types";
   import type { Notice } from "./notifier.svelte";
   import type { DeferredVideo } from "./imageLoader";
+  import { videoSettings } from "./videoSettings";
 
   interface Props {
     url: string | null;
@@ -68,7 +69,15 @@
     {@render content()}
   {:else if url && mime.startsWith("video/")}
     <!-- svelte-ignore a11y_media_has_caption -->
-    <video src={url} class="w-full h-full object-contain aspect-square" controls loop autoplay muted></video>
+    <!-- Note: `muted` is bound, so that changing it with the native controls is remembered too -->
+    <video
+      src={url}
+      class="w-full h-full object-contain aspect-square"
+      controls
+      loop={$videoSettings.loop}
+      autoplay={$videoSettings.autoplay}
+      bind:muted={$videoSettings.muted}
+    ></video>
   {:else if url}
     <img src={url} alt="Preview" class="w-full h-full object-contain aspect-square"/>
     {#if deferred}
@@ -126,6 +135,13 @@
     </div>
   {/if}
 
+  <!--
+    TODO: The buttons (and the notices) cover the right end of the native video controls (the volume, fullscreen
+      and menu buttons). Possible fixes:
+      - Move the buttons out of the image (e.g. into a toolbar row under it), at the cost of some image height;
+      - For videos, move them to the top edge (next to the badge);
+      - Hide them while the pointer is over the bottom part of a video (the native controls show on hover too).
+  -->
   {#if buttons.length > 0}
     <div class="absolute bottom-0 right-0 px-2 py-1 bg-black/20 h-10 flex gap-2 items-center rounded-tl-lg">
       {#each buttons as { icon: Icon, title, onclick, status = "idle" }}

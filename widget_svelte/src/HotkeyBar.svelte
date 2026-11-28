@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import type { Snippet } from "svelte";
 
   import { enabledHotkeys, dispatchShortcut, type Shortcut, type ShortcutHelp } from "./hotkeys";
   import Toggle from "./Toggle.svelte";
@@ -8,9 +9,11 @@
     shortcuts: Shortcut[];
     help: ShortcutHelp[];
     class?: string;
+    /** Shown to the left of the shortcuts list. */
+    children?: Snippet;
   };
 
-  let { shortcuts, help, class: extraClass = "" }: Props = $props();
+  let { shortcuts, help, class: extraClass = "", children }: Props = $props();
 
   // Identifies this widget in the global hotkeys state.
   const hotkeyScope = globalThis.crypto?.randomUUID?.()
@@ -50,6 +53,7 @@
   "w-full flex flex-row gap-2 justify-center text-sm text-slate-600",
   extraClass,
 ]}>
+  {@render children?.()}
   <div class="min-w-48 flex-1 py-1 overflow-x-auto scrollbar-hidden">
     <div class="flex w-max gap-2 whitespace-nowrap">
       <span>Keyboard shortcuts:</span>

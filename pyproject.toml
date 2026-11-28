@@ -34,6 +34,7 @@ dependencies = [
   "parsy-stubs>=2.1.2",
   "photo-dna-rs>=0.1.0",
   "pillow>=12.3.0",
+  "platformdirs>=4.14.8",
   "pyarrow>=24.0.0",
   "pydantic>=2.13.4",
   "python-benedict>=0.40.0",

@@ -133,6 +133,7 @@ class FrameExtractWidget(NewImagesWidget):
         dangerous_unlock_all: bool = False,
         info: InfoFunc | None = None,
         start_idx: int = 0,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -144,6 +145,7 @@ class FrameExtractWidget(NewImagesWidget):
         :param dangerous_unlock_all: Allows deleting any frame. See `NewImagesWidget`.
         :param info: Computes additional properties to display for each image.
         :param start_idx: The image to start at.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -157,6 +159,7 @@ class FrameExtractWidget(NewImagesWidget):
             dangerous_unlock_all=dangerous_unlock_all,
             show_new_images=False,
             start_idx=start_idx,
+            grid=grid,
             out=out,
             mark_styles=[None, MarkStyle("Has frames", "#d97706")],
         )

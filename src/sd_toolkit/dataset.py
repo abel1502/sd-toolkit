@@ -301,7 +301,7 @@ class Dataset(typing.Sequence[TaggedImage]):
                 shutil.copyfile(parent.path, path)
                 return
             
-            with Image.open(parent.path) as opened:
+            with media.open_image(parent.path) as opened:
                 opened.save(path)
         
         image = self.add_new_image(parent, _write, label="edit", suffix=suffix, origin=origin)
@@ -337,7 +337,7 @@ class Dataset(typing.Sequence[TaggedImage]):
         left, top, right, bottom = box
         
         def _write(path: pathlib.Path) -> None:
-            with Image.open(parent.path) as opened:
+            with media.open_image(parent.path) as opened:
                 if not (0 <= left < right <= opened.width and 0 <= top < bottom <= opened.height):
                     raise ValueError(f"Invalid crop box {box} for an image of size {opened.size}")
                 opened.crop(box).save(path)
@@ -421,7 +421,7 @@ class Dataset(typing.Sequence[TaggedImage]):
         size = (int(size[0]), int(size[1]))
         
         def _write(path: pathlib.Path) -> None:
-            with Image.open(parent.path) as opened:
+            with media.open_image(parent.path) as opened:
                 if getattr(opened, "n_frames", 1) > 1:
                     raise ValueError(f"Cannot resize the animated image {parent.path} (extract a frame first, see `extract_frame`)")
                 # Note: the default quality of the lossy formats is too low for training data
@@ -830,14 +830,16 @@ class Dataset(typing.Sequence[TaggedImage]):
         self,
         *,
         info: InfoFunc | None = None,
+        grid: bool = False,
     ) -> PreviewWidget:
         """
         :param info: Computes additional properties to display for each image.
+        :param grid: Whether to start in the grid view.
         """
         
         from sd_toolkit.widgets import PreviewWidget
         
-        return PreviewWidget(self, info=info)
+        return PreviewWidget(self, info=info, grid=grid)
     
     def write_raw(
         self,

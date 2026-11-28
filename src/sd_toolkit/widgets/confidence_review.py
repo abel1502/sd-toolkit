@@ -175,6 +175,7 @@ class ConfidenceReviewWidget(ImageViewerWidget):
         save_unchanged: bool = True,
         info: InfoFunc | None = None,
         show_new_images: bool = True,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -190,6 +191,7 @@ class ConfidenceReviewWidget(ImageViewerWidget):
             all the tags). If `False`, the untouched images stay unreviewed. Can be toggled in the widget.
         :param info: Computes additional properties to display for each image.
         :param show_new_images: Whether to show the new images made from the images. See `ImageViewerWidget`.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -211,6 +213,7 @@ class ConfidenceReviewWidget(ImageViewerWidget):
             info=info,
             show_new_images=show_new_images,
             skip_reviewed=skip_reviewed,
+            grid=grid,
             out=out,
             has_done_screen=True,
             mark_styles=[None, MarkStyle("Reviewed", "#16a34a")],

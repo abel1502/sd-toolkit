@@ -44,8 +44,9 @@
   /** The child that `openStatus` is about. */
   let opening: string | null = $state(null);
 
-  function editCopy() {
-    editStatus.run(invoke(experimental, "edit_copy", {}));
+  /** @param idx The image to copy (the current one by default). */
+  function editCopy(idx: number | null = null) {
+    editStatus.run(invoke(experimental, "edit_copy", { idx }));
   }
 
   function openDerived(child: DerivedImageInfo) {
@@ -69,7 +70,7 @@
   const onfocus = throttled(refresh);
 
   const shortcuts: Shortcut[] = [
-    { code: "KeyE", callback: editCopy },
+    { code: "KeyE", callback: () => editCopy() },
     { code: "KeyR", callback: refresh },
   ];
 </script>
@@ -82,6 +83,12 @@
   {loader}
   {notifier}
   {shortcuts}
+  gridAction={(idx, event) => {
+    if (!event.shiftKey) return false;
+    editCopy(idx);
+    return true;
+  }}
+  gridHelp={[{ keys: [["Shift", "Click"]], text: "create an edited copy" }]}
   help={[
     { keys: [["E"]], text: "create an edited copy" },
     { keys: [["R"]], text: "refresh" },
@@ -89,7 +96,7 @@
 >
   {#snippet side()}
     <div class="flex flex-row flex-wrap items-center gap-2">
-      <Button variant="primary" icon={IconImagePlus} status={editStatus.state} onclick={editCopy}>Create an edited copy</Button>
+      <Button variant="primary" icon={IconImagePlus} status={editStatus.state} onclick={() => editCopy()}>Create an edited copy</Button>
       <Button
         icon={IconRefresh}
         onclick={refresh}

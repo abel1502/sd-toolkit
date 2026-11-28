@@ -4,8 +4,7 @@ import ipywidgets
 import traitlets
 
 from sd_toolkit.dataset import TaggedImage
-from sd_toolkit.widgets.base import use_cattrs
-from sd_toolkit.widgets.viewer import ImageViewerWidget, InfoFunc, TagDisplay
+from sd_toolkit.widgets.viewer import ImageViewerWidget, InfoFunc
 
 
 class PreviewWidget(ImageViewerWidget):
@@ -14,13 +13,7 @@ class PreviewWidget(ImageViewerWidget):
     """
     
     _component: str = traitlets.Unicode("preview").tag(sync=True)
-    
-    # Traitlets (Py -> JS)
-    tags: list[TagDisplay] = traitlets.List(default_value=[]).tag(
-        sync=True,
-        **use_cattrs(list[TagDisplay]),
-    )
-    tags_text: str = traitlets.Unicode("").tag(sync=True)
+    _shows_tags: typing.ClassVar[bool] = True
     
     def __init__(
         self,
@@ -29,6 +22,7 @@ class PreviewWidget(ImageViewerWidget):
         info: InfoFunc | None = None,
         show_new_images: bool = True,
         start_idx: int = 0,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -36,6 +30,7 @@ class PreviewWidget(ImageViewerWidget):
         :param info: Computes additional properties to display for each image.
         :param show_new_images: Whether to show the new images made from the images. See `ImageViewerWidget`.
         :param start_idx: The image to start at.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -44,18 +39,9 @@ class PreviewWidget(ImageViewerWidget):
             info=info,
             show_new_images=show_new_images,
             start_idx=start_idx,
+            grid=grid,
             out=out,
         )
-    
-    @typing.override
-    def _on_show(self, image: TaggedImage | None) -> None:
-        if image is None:
-            self.tags = []
-            self.tags_text = ""
-            return
-        
-        self.tags = TagDisplay.of_all(image.tags)
-        self.tags_text = image.tags.to_hierarchical_str(orphans="allow")
 
 
 __all__ = [

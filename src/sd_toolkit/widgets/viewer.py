@@ -2,6 +2,8 @@ import typing
 import pathlib
 import mimetypes
 import io
+import hashlib
+import os
 
 import ipywidgets
 import traitlets
@@ -84,6 +86,27 @@ class SwitchImageMessage:
 
 
 @define
+class GridItemsRequest:
+    start: int
+    stop: int
+
+
+@define
+class GridItem:
+    """
+    An image, as displayed in the grid view (the thumbnail itself is requested separately).
+    """
+    
+    key: str
+    """
+    See `image_key`. Empty if the file doesn't exist.
+    """
+    name: str
+    animated: bool
+    error: str | None = None
+
+
+@define
 class ViewImageRequest:
     pass
 
@@ -143,13 +166,57 @@ def image_key(path: pathlib.Path) -> str:
         return ""
 
 
+_THUMBNAIL_MIME_SUFFIXES: typing.Final[dict[str, str]] = {"image/jpeg": ".jpg", "image/png": ".png"}
+
+
+def _thumbnail_cache_file(path: pathlib.Path, key: str, thumbnail: int) -> pathlib.Path | None:
+    cache_dir = Config.get().thumbnail_cache_dir
+    if cache_dir is None:
+        return None
+    
+    digest = hashlib.sha256(f"{key}|{thumbnail}".encode()).hexdigest()
+    # Note: Split into subdirectories, so that no single directory gets too large
+    return cache_dir / digest[:2] / digest[2:32]
+
+
+def _read_thumbnail(path: pathlib.Path, key: str, thumbnail: int) -> tuple[str, bytes]:
+    cache_file = _thumbnail_cache_file(path, key, thumbnail)
+    if cache_file is not None:
+        for mime_type, suffix in _THUMBNAIL_MIME_SUFFIXES.items():
+            try:
+                return mime_type, cache_file.with_suffix(suffix).read_bytes()
+            except FileNotFoundError:
+                pass
+    
+    mime_type, data = _render_image(path, thumbnail, poster=False)
+    
+    if cache_file is not None:
+        try:
+            cache_file.parent.mkdir(parents=True, exist_ok=True)
+            # Written under a temporary name first, so that other kernels never read a partial file
+            tmp_file = cache_file.with_suffix(f".{os.getpid()}.tmp")
+            tmp_file.write_bytes(data)
+            tmp_file.replace(cache_file.with_suffix(_THUMBNAIL_MIME_SUFFIXES[mime_type]))
+        except OSError:
+            logger.opt(exception=True).warning(f"Failed to cache the thumbnail of {path} in {cache_file}")
+    
+    return mime_type, data
+
+
 @cachetools.cached(
-    cache=cachetools.LRUCache(maxsize=256 * 2**20, getsizeof=lambda value: len(value[1])),
+    cache=cachetools.LRUCache(maxsize=256 << 20, getsizeof=lambda value: len(value[1])),
 )
 def _read_image(path: pathlib.Path, key: str, thumbnail: int | None, *, poster: bool = False) -> tuple[str, bytes]:
     # Note: `key` is only here to invalidate the cache when the file changes.
     # `poster` returns the first frame in full size instead of the full file.
     
+    if thumbnail is not None:
+        return _read_thumbnail(path, key, thumbnail)
+    
+    return _render_image(path, thumbnail, poster=poster)
+
+
+def _render_image(path: pathlib.Path, thumbnail: int | None, *, poster: bool) -> tuple[str, bytes]:
     kind = media.media_kind(path)
     
     if thumbnail is None and not poster:
@@ -165,7 +232,7 @@ def _read_image(path: pathlib.Path, key: str, thumbnail: int | None, *, poster: 
         return mime_type, path.read_bytes()
     
     if kind == "image":
-        with Image.open(path) as opened:
+        with media.open_image(path) as opened:
             opened.thumbnail((thumbnail, thumbnail))
             has_alpha = opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info
             image = opened.convert("RGBA" if has_alpha else "RGB")
@@ -189,6 +256,14 @@ class ImageViewerWidget(BaseWidget):
     Base class for widgets that show the images of a dataset one at a time.
     
     Subclasses customize the behavior through the `_on_show`, `_on_leave` and `_mark` hooks.
+    
+    Besides the single image view, all the widgets have a grid view for navigating the dataset (see `grid`).
+    Some widgets also support a few actions in it, e.g. choosing images in `SelectionWidget`.
+    """
+    
+    _shows_tags: typing.ClassVar[bool] = False
+    """
+    Whether the widget syncs the current image's tags in `tags` (for displaying them).
     """
     
     # Traitlets (Py -> JS)
@@ -209,8 +284,36 @@ class ImageViewerWidget(BaseWidget):
     Index 0 is the "no mark" style, and is usually `None`.
     """
     has_done_screen: bool = traitlets.Bool(False).tag(sync=True)
+    unmarked_style: MarkStyle | None = traitlets.Any(None).tag(
+        sync=True,
+        **use_cattrs(MarkStyle | None),
+    )
+    """
+    If set, the unmarked images are outlined with a dashed line of this style in the grid view
+    (e.g. to show the default choice in `SelectionWidget`).
+    """
+    grid_version: int = traitlets.Int(0).tag(sync=True)
+    """
+    Incremented whenever the images in the grid view may have changed (see `refresh`).
+    """
+    tags: list[TagDisplay] = traitlets.List(default_value=[]).tag(
+        sync=True,
+        **use_cattrs(list[TagDisplay]),
+    )
+    """
+    Only for the widgets with `_shows_tags`.
+    """
+    tags_text: str = traitlets.Unicode("").tag(sync=True)
     
     # Traitlets (Py <-> JS)
+    grid: bool = traitlets.Bool(False).tag(sync=True)
+    """
+    Whether the grid view is shown (instead of the current image). Toggled in the frontend.
+    """
+    grid_size: int = traitlets.Int(160).tag(sync=True)
+    """
+    The size of the grid view's cells, in CSS pixels. Adjustable in the frontend.
+    """
     save_unchanged: bool | None = traitlets.Bool(None, allow_none=True).tag(sync=True)
     """
     For widgets that record the state of the images as reviewed when leaving them (e.g. `TagReviewWidget`):
@@ -232,6 +335,7 @@ class ImageViewerWidget(BaseWidget):
         show_new_images: bool = True,
         start_idx: int = 0,
         skip_reviewed: bool = False,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
         **kwargs,
     ):
@@ -243,6 +347,7 @@ class ImageViewerWidget(BaseWidget):
         :param start_idx: The image to start at.
         :param skip_reviewed: If `True`, starts at the first image at or after `start_idx` that
             isn't reviewed yet (as defined by the subclass, see `_is_reviewed`).
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
             Useful for debugging.
         """
@@ -261,6 +366,7 @@ class ImageViewerWidget(BaseWidget):
         
         super().__init__(
             image_count=len(self._dataset),
+            grid=grid,
             out=out,
             **kwargs,
         )
@@ -339,6 +445,7 @@ class ImageViewerWidget(BaseWidget):
         with self.hold_sync():
             self.image_count = len(self._dataset)
             self.image_idx = self._clamp_idx(idx)
+            self.grid_version += 1
             self.refresh_marks()
             self._refresh_current()
     
@@ -367,6 +474,10 @@ class ImageViewerWidget(BaseWidget):
         self.image_path = str(image.path) if image is not None else ""
         self.image_key = image_key(image.path) if image is not None else ""
         self.image_info = self._compute_info(image) if image is not None else []
+        
+        if self._shows_tags:
+            self.tags = TagDisplay.of_all(image.tags) if image is not None else []
+            self.tags_text = image.tags.to_hierarchical_str(orphans="allow") if image is not None else ""
         
         self._on_show(image)
     
@@ -485,6 +596,21 @@ class ImageViewerWidget(BaseWidget):
             raise ValueError("No image is shown")
         
         image.open_viewer()
+    
+    @command
+    def get_grid_items(self, msg: GridItemsRequest) -> list[GridItem]:
+        return [self._grid_item(image) for image in self._dataset[max(0, msg.start):msg.stop]]
+    
+    @staticmethod
+    def _grid_item(image: TaggedImage) -> GridItem:
+        key = image_key(image.path)
+        try:
+            animated = bool(key) and image.is_animated()
+        except Exception as e:
+            logger.opt(exception=True).debug(f"Failed to check whether {image.path} is animated")
+            return GridItem(key=key, name=image.path.name, animated=False, error=f"{type(e).__name__}: {e}")
+        
+        return GridItem(key=key, name=image.path.name, animated=animated)
     
     @command
     def get_image(self, msg: GetImageRequest, buffers: Buffers) -> tuple[GetImageResponse, Buffers]:

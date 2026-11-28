@@ -4,7 +4,9 @@ import importlib
 import importlib.util
 import inspect
 
+import platformdirs
 from loguru import logger
+from PIL import Image
 
 if typing.TYPE_CHECKING:
     from sd_toolkit.tag_lookup import TagLookup
@@ -33,6 +35,7 @@ class Config:
         if not Config.CONFIG_FILE.exists():
             logger.info(f"User configuration file {Config.CONFIG_FILE} not found. Using a dummy default config.")
             Config._cached_config = Config()
+            Config._cached_config._apply()
             return
         
         spec = importlib.util.spec_from_file_location("<sd_toolkit user config>", Config.CONFIG_FILE)
@@ -51,6 +54,14 @@ class Config:
             raise RuntimeError(f"UserConfig class defined in {Config.CONFIG_FILE} is not a subclass of Config")
         
         Config._cached_config = UserConfig()
+        Config._cached_config._apply()
+    
+    def _apply(self) -> None:
+        # Global settings of the libraries
+        
+        # Note: PIL only warns about images above the limit, and refuses the ones above twice the limit
+        limit = self.max_image_pixels
+        Image.MAX_IMAGE_PIXELS = None if limit is None else limit // 2
     
     def __init__(self) -> None:
         pass
@@ -120,6 +131,25 @@ class Config:
         """
         
         return 32 << 20
+    
+    @property
+    def thumbnail_cache_dir(self) -> pathlib.Path | None:
+        """
+        Where the widgets cache the thumbnails of the grid view. `None` disables the on-disk cache.
+        Defaults to a directory in the user cache directory of the OS. Stale thumbnails aren't removed automatically,
+        but the directory can be cleared at any time.
+        """
+        
+        return platformdirs.user_cache_path("sd_toolkit", appauthor=False) / "thumbnails"
+    
+    @property
+    def max_image_pixels(self) -> int | None:
+        """
+        Images with more pixels than this are refused (as potential decompression bombs). `None` means no limit.
+        Defaults to 2^30 (e.g. 32768×32768), much more than PIL's own default.
+        """
+        
+        return 1 << 30
     
     @property
     def image_viewer_command(self) -> list[str] | None:

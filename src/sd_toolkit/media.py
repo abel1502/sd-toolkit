@@ -16,6 +16,8 @@ import av
 from loguru import logger
 from PIL import Image
 
+from sd_toolkit.config import Config
+
 
 IMAGE_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(jpg|jpeg|png|gif|webp)$", re.IGNORECASE)
 VIDEO_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(mp4|m4v|webm|mkv|mov)$", re.IGNORECASE)
@@ -27,6 +29,8 @@ MEDIA_FILE_EXT: typing.Final[re.Pattern] = re.compile(
 """
 The extensions of the files a dataset can hold. Note that not every zip is an ugoira (see `is_ugoira`).
 """
+
+_ANIMATABLE_IMAGE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(png|gif|webp)$", re.IGNORECASE)
 
 _UGOIRA_FRAME_NAME: typing.Final[re.Pattern] = re.compile(r"\d+\.(jpg|jpeg|png|gif|webp)", re.IGNORECASE)
 _UGOIRA_EXTRA_NAMES: typing.Final[frozenset[str]] = frozenset({"animation.json"})
@@ -41,6 +45,15 @@ type MediaKind = typing.Literal["image", "video", "ugoira"]
 
 def _version(path: pathlib.Path) -> int:
     return path.stat().st_mtime_ns
+
+
+def open_image(fp: pathlib.Path | typing.BinaryIO) -> Image.Image:
+    """
+    `Image.open`, but makes sure that the decompression bomb limit from `Config.max_image_pixels` is applied first.
+    """
+    
+    Config.get()
+    return Image.open(fp)
 
 
 def is_video(path: pathlib.Path) -> bool:
@@ -133,7 +146,7 @@ def ugoira_delays(path: pathlib.Path) -> list[int]:
 def _read_ugoira_frame(path: pathlib.Path, idx: int) -> Image.Image:
     names = _ugoira_frame_names(path, _version(path))
     with zipfile.ZipFile(path) as archive:
-        with Image.open(io.BytesIO(archive.read(names[idx]))) as opened:
+        with open_image(io.BytesIO(archive.read(names[idx]))) as opened:
             opened.load()
             return opened.copy()
 
@@ -198,6 +211,29 @@ def _read_video_frame(path: pathlib.Path, idx: int) -> Image.Image:
         return last.to_image()
 
 
+# Images
+
+@functools.lru_cache(maxsize=65536)
+def _image_is_animated(path: pathlib.Path, version: int) -> bool:
+    # Note: `version` is only here to invalidate the cache when the file changes.
+    # Unlike `n_frames`, `is_animated` doesn't have to go through all the frames of a GIF.
+    
+    if _ANIMATABLE_IMAGE_EXT.search(path.name) is None:
+        return False
+    
+    with open_image(path) as opened:
+        return bool(getattr(opened, "is_animated", False))
+
+
+@functools.lru_cache(maxsize=4096)
+def _image_frame_count(path: pathlib.Path, version: int) -> int:
+    if not _image_is_animated(path, version):
+        return 1
+    
+    with open_image(path) as opened:
+        return getattr(opened, "n_frames", 1)
+
+
 # General
 
 def frame_count(path: pathlib.Path) -> int:
@@ -211,8 +247,7 @@ def frame_count(path: pathlib.Path) -> int:
         case "ugoira":
             return len(_ugoira_frame_names(path, _version(path)))
         case "image":
-            with Image.open(path) as opened:
-                return getattr(opened, "n_frames", 1)
+            return _image_frame_count(path, _version(path))
 
 
 def frame_times(path: pathlib.Path) -> list[float]:
@@ -228,7 +263,7 @@ def frame_times(path: pathlib.Path) -> list[float]:
             delays = ugoira_delays(path)
         case "image":
             delays = []
-            with Image.open(path) as opened:
+            with open_image(path) as opened:
                 for idx in range(getattr(opened, "n_frames", 1)):
                     opened.seek(idx)
                     delays.append(opened.info.get("duration", 0))
@@ -256,7 +291,7 @@ def read_frame(path: pathlib.Path, idx: int = 0) -> Image.Image:
         case "ugoira":
             return _read_ugoira_frame(path, idx)
         case "image":
-            with Image.open(path) as opened:
+            with open_image(path) as opened:
                 opened.seek(idx)
                 return opened.convert("RGBA" if opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info else "RGB")
 
@@ -274,7 +309,7 @@ def media_size(path: pathlib.Path) -> tuple[int, int]:
         case "ugoira":
             return _read_ugoira_frame(path, 0).size
         case "image":
-            with Image.open(path) as opened:
+            with open_image(path) as opened:
                 return opened.size
 
 
@@ -294,7 +329,7 @@ def duration(path: pathlib.Path) -> float:
             return sum(ugoira_delays(path)) / 1000
         case "image":
             total = 0
-            with Image.open(path) as opened:
+            with open_image(path) as opened:
                 for idx in range(getattr(opened, "n_frames", 1)):
                     opened.seek(idx)
                     total += opened.info.get("duration", 0)
@@ -306,7 +341,9 @@ def is_animated(path: pathlib.Path) -> bool:
     Whether the file has multiple frames (videos and ugoiras always count as animated).
     """
     
-    return media_kind(path) != "image" or frame_count(path) > 1
+    if media_kind(path) != "image":
+        return True
+    return _image_is_animated(path, _version(path))
 
 
 __all__ = [
@@ -316,6 +353,7 @@ __all__ = [
     "MEDIA_FILE_EXT",
     "UGOIRA_DEFAULT_DELAY",
     "MediaKind",
+    "open_image",
     "is_video",
     "is_ugoira",
     "media_kind",

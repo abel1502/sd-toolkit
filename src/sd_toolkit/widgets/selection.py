@@ -80,6 +80,10 @@ class Selection:
 @define
 class SetChoiceMessage:
     choice: bool | None
+    idx: int | None = None
+    """
+    The image to set the choice for (e.g. from the grid view). Defaults to the current one.
+    """
 
 
 class SelectionWidget(ImageViewerWidget):
@@ -90,6 +94,7 @@ class SelectionWidget(ImageViewerWidget):
     """
     
     _component: str = traitlets.Unicode("selection").tag(sync=True)
+    _shows_tags: typing.ClassVar[bool] = True
     
     # Traitlets (Py -> JS)
     choice: bool | None = traitlets.Bool(None, allow_none=True).tag(sync=True)
@@ -108,6 +113,7 @@ class SelectionWidget(ImageViewerWidget):
         auto_advance: bool = True,
         info: InfoFunc | None = None,
         show_new_images: bool = True,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -119,6 +125,7 @@ class SelectionWidget(ImageViewerWidget):
         :param auto_advance: If `True`, making a choice advances to the next image.
         :param info: Computes additional properties to display for each image.
         :param show_new_images: Whether to show the new images made from the images. See `ImageViewerWidget`.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -129,6 +136,7 @@ class SelectionWidget(ImageViewerWidget):
             info=info,
             show_new_images=show_new_images,
             skip_reviewed=skip_reviewed,
+            grid=grid,
             out=out,
             default_choice=default,
             auto_advance=auto_advance,
@@ -138,6 +146,7 @@ class SelectionWidget(ImageViewerWidget):
                 MarkStyle("Selected", "#16a34a"),
                 MarkStyle("Rejected", "#dc2626"),
             ],
+            unmarked_style=MarkStyle("Selected by default", "#16a34a") if default else MarkStyle("Rejected by default", "#dc2626"),
         )
     
     @property
@@ -162,16 +171,18 @@ class SelectionWidget(ImageViewerWidget):
     def _do_set_choice(self, msg: SetChoiceMessage) -> None:
         logger.debug(f"Set choice {msg}")
         
-        image = self.current_image
+        image = self.current_image if msg.idx is None else self.dataset[msg.idx]
         if image is None:
             return
         
         self._selection.set(image, msg.choice)
         
         with self.hold_sync():
-            self.choice = msg.choice
             self._update_mark(image)
+            if image is not self.current_image:
+                return
             
+            self.choice = msg.choice
             if self.auto_advance and msg.choice is not None:
                 self.go_to(self.image_idx + 1)
     

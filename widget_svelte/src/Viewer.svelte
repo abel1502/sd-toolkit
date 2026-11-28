@@ -7,6 +7,14 @@
   import IconInfo from "@lucide/svelte/icons/info";
   import IconSave from "@lucide/svelte/icons/save";
   import IconSaveOff from "@lucide/svelte/icons/save-off";
+  import IconLayoutGrid from "@lucide/svelte/icons/layout-grid";
+  import IconImage from "@lucide/svelte/icons/image";
+  import IconVolume from "@lucide/svelte/icons/volume-2";
+  import IconVolumeOff from "@lucide/svelte/icons/volume-x";
+  import IconRepeat from "@lucide/svelte/icons/repeat";
+  import IconRepeatOff from "@lucide/svelte/icons/repeat-off";
+  import IconPlay from "@lucide/svelte/icons/play";
+  import IconPlayOff from "@lucide/svelte/icons/play-off";
 
   import type { AnyModel, Experimental } from "./anywidget.svelte";
   import { useTrait, sendMessage, invoke } from "./anywidget.svelte";
@@ -18,6 +26,8 @@
   import HotkeyBar from "./HotkeyBar.svelte";
   import ImagePreview from "./ImagePreview.svelte";
   import InfoPanel from "./InfoPanel.svelte";
+  import GridView from "./GridView.svelte";
+  import { videoSettings } from "./videoSettings";
 
   interface Props {
     model: AnyModel<ViewerTraits>;
@@ -39,6 +49,12 @@
     areaClass?: string;
     /** Whether to load the image file itself. If `false`, `imageContent` must show something else instead. */
     loadImage?: boolean;
+    /**
+     * Widget-specific actions in the grid view (e.g. on Shift+click). Returns whether the click was handled
+     * (otherwise, the image is opened). Describe them in `gridHelp`.
+     */
+    gridAction?: (idx: number, event: MouseEvent) => boolean;
+    gridHelp?: ShortcutHelp[];
   };
 
   let {
@@ -55,6 +71,8 @@
     showInfo = $bindable(false),
     areaClass = "h-144",
     loadImage = true,
+    gridAction,
+    gridHelp = [],
   }: Props = $props();
 
   // The model mustn't ever change, so we get rid of reactivity here.
@@ -69,6 +87,10 @@
   const markStyles = useTrait(_model, "mark_styles");
   const hasDoneScreen = useTrait(_model, "has_done_screen");
   const saveUnchanged = useTrait(_model, "save_unchanged");
+  const unmarkedStyle = useTrait(_model, "unmarked_style");
+  const grid = useTrait(_model, "grid");
+  const gridSize = useTrait(_model, "grid_size");
+  const gridVersion = useTrait(_model, "grid_version");
 
   let maxIdx = $derived(hasDoneScreen.value ? imageCount.value : Math.max(0, imageCount.value - 1));
   let isDone = $derived(hasDoneScreen.value && imageIdx.value >= imageCount.value);
@@ -86,7 +108,8 @@
     const key = imageKey.value;
     const count = imageCount.value;
 
-    if (!key || !loadImage) {
+    // Note: Nothing is loaded in the grid view (the image may be a large video)
+    if (!key || !loadImage || grid.value) {
       imageUrl = null;
       imageDeferred = null;
       loadedKey = "";
@@ -151,6 +174,26 @@
     );
   }
 
+  /** The highlighted image in the grid view. */
+  let gridCursor: number = $state(untrack(() => Math.max(0, Math.min(imageIdx.value, imageCount.value - 1))));
+  let gridColumns: number = $state(1);
+
+  function showGrid() {
+    gridCursor = Math.max(0, Math.min(imageIdx.value, imageCount.value - 1));
+    grid.value = true;
+  }
+
+  async function openFromGrid(idx: number) {
+    if (idx != imageIdx.value) {
+      await goToImage({ idx });
+    }
+    grid.value = false;
+  }
+
+  function moveGridCursor(delta: number) {
+    gridCursor = Math.max(0, Math.min(gridCursor + delta, imageCount.value - 1));
+  }
+
   async function goToImage(event: SwitchImageEvent) {
     const idx = Math.max(0, Math.min(event.idx, maxIdx));
 
@@ -170,7 +213,30 @@
 
   const viewStatus = new ActionStatus(untrack(() => notifier));
 
+  let isVideo = $derived(imageMime.startsWith("video/") && !imageDeferred);
+
+  let videoButtons: ImageButton[] = $derived(isVideo ? [
+    {
+      icon: $videoSettings.muted ? IconVolumeOff : IconVolume,
+      title: $videoSettings.muted ? "Sound is off (click to turn it on)" : "Sound is on (click to turn it off)",
+      onclick: () => videoSettings.update((settings) => ({ ...settings, muted: !settings.muted })),
+    },
+    {
+      icon: $videoSettings.loop ? IconRepeat : IconRepeatOff,
+      title: $videoSettings.loop ? "Videos loop (click to play them once)" : "Videos play once (click to loop them)",
+      onclick: () => videoSettings.update((settings) => ({ ...settings, loop: !settings.loop })),
+    },
+    {
+      icon: $videoSettings.autoplay ? IconPlay : IconPlayOff,
+      title: $videoSettings.autoplay
+        ? "Videos start playing automatically (click to disable)"
+        : "Videos don't start automatically (click to enable autoplay)",
+      onclick: () => videoSettings.update((settings) => ({ ...settings, autoplay: !settings.autoplay })),
+    },
+  ] : []);
+
   let allButtons: ImageButton[] = $derived([
+    ...videoButtons,
     ...(saveUnchanged.value !== null ? [{
       icon: saveUnchanged.value ? IconSave : IconSaveOff,
       title: saveUnchanged.value
@@ -192,18 +258,33 @@
     },
   ]);
 
-  let allShortcuts: Shortcut[] = $derived([
+  // Note: The widget's own shortcuts act on the current image, so they're disabled in the grid view
+  let allShortcuts: Shortcut[] = $derived(grid.value ? [
+    { code: "ArrowRight", callback: () => moveGridCursor(1), repeat: true },
+    { code: "ArrowLeft", callback: () => moveGridCursor(-1), repeat: true },
+    { code: "ArrowDown", callback: () => moveGridCursor(gridColumns), repeat: true },
+    { code: "ArrowUp", callback: () => moveGridCursor(-gridColumns), repeat: true },
+    { code: "Enter", callback: () => openFromGrid(gridCursor) },
+    { code: "KeyG", modifiers: ["shift"], callback: () => { grid.value = false; } },
+  ] : [
     ...shortcuts,
     { code: "Space", callback: nextImage },
     { code: "ArrowRight", callback: nextImage },
     { code: "Space", modifiers: ["shift"], callback: prevImage },
     { code: "ArrowLeft", callback: prevImage },
+    { code: "KeyG", modifiers: ["shift"], callback: showGrid },
   ]);
 
-  let allHelp: ShortcutHelp[] = $derived([
+  let allHelp: ShortcutHelp[] = $derived(grid.value ? [
+    { keys: [["←"], ["→"], ["↑"], ["↓"]], text: "move" },
+    { keys: [["Enter"], ["Click"]], text: "open the image" },
+    ...gridHelp,
+    { keys: [["Shift", "G"]], text: "back to the current image" },
+  ] : [
     { keys: [["Space"], ["→"]], text: "next image" },
     { keys: [["Shift", "Space"], ["←"]], text: "previous image" },
     ...help,
+    { keys: [["Shift", "G"]], text: "grid view" },
   ]);
 
   let width: number = $state(0);
@@ -211,7 +292,26 @@
 
 
 <div class="flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black" bind:clientWidth={width}>
-  {#if isDone}
+  {#if grid.value && imageCount.value > 0}
+    <GridView
+      {experimental}
+      class={["resize-y min-h-48 overflow-hidden", areaClass].join(" ")}
+      count={imageCount.value}
+      marks={imageMarks.value}
+      markStyles={markStyles.value}
+      unmarkedStyle={unmarkedStyle.value}
+      version={gridVersion.value}
+      bind:size={gridSize.value}
+      cursor={gridCursor}
+      bind:columns={gridColumns}
+      notice={notifier.current}
+      onopen={openFromGrid}
+      onaction={gridAction && ((idx, event) => {
+        gridCursor = idx;
+        return gridAction(idx, event);
+      })}
+    />
+  {:else if isDone}
     <div class="grid place-items-center h-16 border border-green-300 p-4 rounded-lg bg-green-200 shadow-sm">
       {#if imageCount.value > 0}
         <Confetti x={[-width / 400.0, width / 400.0]} y={[-0.5, 0.25]} amount={100} />
@@ -248,19 +348,37 @@
     </div>
   {/if}
 
-  <NavBar
-    class="mt-6"
-    curImageIdx={imageIdx.value}
-    totalImages={imageCount.value}
-    {maxIdx}
-    marks={imageMarks.value}
-    markStyles={markStyles.value}
-    {goToImage}
-    {nextImage}
-    {prevImage}
-  />
+  {#if !grid.value}
+    <NavBar
+      class="mt-6"
+      curImageIdx={imageIdx.value}
+      totalImages={imageCount.value}
+      {maxIdx}
+      marks={imageMarks.value}
+      markStyles={markStyles.value}
+      {goToImage}
+      {nextImage}
+      {prevImage}
+    />
+  {/if}
 
-  <HotkeyBar class="mt-4" shortcuts={allShortcuts} help={allHelp} />
+  <HotkeyBar class="mt-4" shortcuts={allShortcuts} help={allHelp}>
+    {#if imageCount.value > 0}
+      <button
+        class="shrink-0 flex flex-row items-center gap-1.5 px-2 py-0.5 border rounded text-gray-700 hover:bg-gray-50"
+        title={grid.value ? "Back to the current image (Shift+G)" : "Show all the images in a grid (Shift+G)"}
+        onclick={() => grid.value ? (grid.value = false) : showGrid()}
+      >
+        {#if grid.value}
+          <IconImage class="w-4 h-4" />
+          Image
+        {:else}
+          <IconLayoutGrid class="w-4 h-4" />
+          Grid
+        {/if}
+      </button>
+    {/if}
+  </HotkeyBar>
 </div>
 
 {#snippet imageContentSnippet()}

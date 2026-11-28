@@ -113,6 +113,7 @@ class MaskWidget(ImageViewerWidget):
         show_new_images: bool = True,
         info: InfoFunc | None = None,
         start_idx: int = 0,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -128,6 +129,7 @@ class MaskWidget(ImageViewerWidget):
         :param show_new_images: Whether to show the new images made from the images. See `ImageViewerWidget`.
         :param info: Computes additional properties to display for each image.
         :param start_idx: The image to start at.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -158,6 +160,7 @@ class MaskWidget(ImageViewerWidget):
             info=info,
             show_new_images=show_new_images,
             start_idx=start_idx,
+            grid=grid,
             out=out,
             mark_styles=[None, MarkStyle("Masked", "#9333ea")],
         )

@@ -68,6 +68,21 @@ export interface ViewerTraits {
   has_done_screen: boolean;
   /** `null` if the widget doesn't have the switch. */
   save_unchanged: boolean | null;
+  unmarked_style: MarkStyle | null;
+  grid: boolean;
+  grid_size: number;
+  grid_version: number;
+  /** Only synced by the widgets that show the tags (see `TagsSection`). */
+  tags: TagDisplay[];
+  tags_text: string;
+};
+
+/** An image in the grid view (see `GridItem` on the Python side). */
+export interface GridItem {
+  key: string;
+  name: string;
+  animated: boolean;
+  error: string | null;
 };
 
 /** The image currently shown by the `Viewer`. */

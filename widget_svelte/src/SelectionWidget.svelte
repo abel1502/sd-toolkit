@@ -10,6 +10,7 @@
   import type { ViewerTraits } from "./types";
   import Viewer from "./Viewer.svelte";
   import Toggle from "./Toggle.svelte";
+  import TagsSection from "./TagsSection.svelte";
 
   type Traits = ViewerTraits & {
     choice: boolean | null;
@@ -27,11 +28,31 @@
   const choice = useTrait(model, "choice");
   const defaultChoice = useTrait(model, "default_choice");
   const autoAdvance = useTrait(model, "auto_advance");
+  const marks = useTrait(model, "image_marks");
+  const tags = useTrait(model, "tags");
+  const tagsText = useTrait(model, "tags_text");
 
   let effective = $derived(choice.value ?? defaultChoice.value);
 
-  function setChoice(value: boolean | null) {
-    sendMessage(model, "set_choice", { choice: value });
+  /** @param idx The image to set the choice for (the current one by default). */
+  function setChoice(value: boolean | null, idx: number | null = null) {
+    sendMessage(model, "set_choice", { choice: value, idx });
+  }
+
+  /** Shift+click toggles the image, Alt+click resets it to the default. */
+  function gridAction(idx: number, event: MouseEvent): boolean {
+    if (event.altKey) {
+      setChoice(null, idx);
+      return true;
+    }
+    if (event.shiftKey) {
+      // Marks: 1 is selected, 2 is rejected (see `SelectionWidget._mark`)
+      const mark = marks.value[idx] ?? 0;
+      const selected = mark == 0 ? defaultChoice.value : mark == 1;
+      setChoice(!selected, idx);
+      return true;
+    }
+    return false;
   }
 
   // S/D are next to each other on the home row, so they're easy to reach with the left hand
@@ -51,6 +72,11 @@
   {experimental}
   {loader}
   {shortcuts}
+  {gridAction}
+  gridHelp={[
+    { keys: [["Shift", "Click"]], text: "select/reject" },
+    { keys: [["Alt", "Click"]], text: "reset to default" },
+  ]}
   help={[
     { keys: [["S"], ["Y"]], text: "select" },
     { keys: [["D"], ["N"]], text: "reject" },
@@ -99,6 +125,8 @@
     <Toggle size="sm" class="text-sm text-slate-600" bind:checked={autoAdvance.value}>
       Advance to the next image after choosing
     </Toggle>
+
+    <TagsSection tags={tags.value} tagsText={tagsText.value} />
 {/snippet}
 </Viewer>
 

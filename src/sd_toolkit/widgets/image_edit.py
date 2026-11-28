@@ -73,7 +73,10 @@ class DerivedImageInfo:
 
 @define
 class EditCopyRequest:
-    pass
+    idx: int | None = None
+    """
+    The image to copy (e.g. from the grid view). Defaults to the current one.
+    """
 
 
 @define
@@ -123,6 +126,7 @@ class ImageEditWidget(NewImagesWidget):
         show_new_images: bool = False,
         info: InfoFunc | None = None,
         start_idx: int = 0,
+        grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
         """
@@ -136,6 +140,7 @@ class ImageEditWidget(NewImagesWidget):
         :param show_new_images: Whether to show the new images made from each image right after it.
         :param info: Computes additional properties to display for each image.
         :param start_idx: The image to start at.
+        :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
         
@@ -149,6 +154,7 @@ class ImageEditWidget(NewImagesWidget):
             dangerous_unlock_all=dangerous_unlock_all,
             show_new_images=show_new_images,
             start_idx=start_idx,
+            grid=grid,
             out=out,
             mark_styles=[None, MarkStyle("Has new images", "#9333ea")],
         )
@@ -178,7 +184,7 @@ class ImageEditWidget(NewImagesWidget):
     def edit_copy(self, msg: EditCopyRequest) -> None:
         logger.debug(f"Edit copy {msg}")
         
-        image = self.current_image
+        image = self.current_image if msg.idx is None else self.dataset[msg.idx]
         if image is None:
             raise ValueError("No image is shown")
         
