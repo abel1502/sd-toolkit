@@ -1,15 +1,24 @@
 import type { Experimental } from "./anywidget.svelte";
 import { invoke } from "./anywidget.svelte";
 
+/** A video that wasn't sent in full because it's too large. See `DeferredVideo` on the Python side. */
+export interface DeferredVideo {
+  size: number;
+  duration: number | null;
+}
+
 export interface LoadedImage {
   /** Identifies the version of the file. See `image_key` on the Python side. */
   key: string;
   url: string;
   /** E.g. `video/mp4` for videos. */
   mime: string;
+  /** If set, `url` is only the first frame of the video. Request it with `full: true` to get the video itself. */
+  deferred: DeferredVideo | null;
 }
 
-export type ImageRequest = { idx: number, thumbnail?: number } | { path: string, thumbnail?: number };
+type ImageOptions = { thumbnail?: number, full?: boolean };
+export type ImageRequest = ({ idx: number } | { path: string }) & ImageOptions;
 
 interface Entry {
   promise: Promise<LoadedImage>;
@@ -58,12 +67,12 @@ export class ImageLoader {
     }
 
     const entry: Entry = {
-      promise: invoke<{ key: string, mime: string }>(this.#experimental, "get_image", request)
-        .then(([{ key, mime }, [buffer]]) => {
+      promise: invoke<{ key: string, mime: string, deferred: DeferredVideo | null }>(this.#experimental, "get_image", request)
+        .then(([{ key, mime, deferred }, [buffer]]) => {
           // Buffers received from the kernel are never shared
           const url = URL.createObjectURL(new Blob([buffer as DataView<ArrayBuffer>], { type: mime }));
           entry.url = url;
-          return { key, url, mime };
+          return { key, url, mime, deferred: deferred ?? null };
         }),
     };
 

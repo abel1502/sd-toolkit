@@ -13,6 +13,7 @@ from benedict import benedict
 from sd_toolkit.tags import Tags, TagsLike
 from sd_toolkit.dataset import Dataset
 from sd_toolkit.config import Config
+from sd_toolkit.training.prompt import Prompt
 from sd_toolkit.naming_strategy import FlatNaming
 
 
@@ -21,6 +22,22 @@ type TomlArray = list[TomlValue]
 type TomlTable = dict[str, TomlValue]
 type TomlValue = TomlScalar | TomlArray | TomlTable
 type SmartTomlTable = benedict[str, TomlValue]
+
+type TrainedModel = typing.Literal["anima"]
+"""
+The base models supported for training.
+"""
+type LoraType = typing.Literal["character", "style", "concept"]
+
+
+def check_model(model: str) -> None:
+    if model not in typing.get_args(TrainedModel.__value__):
+        raise ValueError(f"Unknown model {model!r} (expected one of {typing.get_args(TrainedModel.__value__)})")
+
+
+def check_lora_type(lora_type: str) -> None:
+    if lora_type not in typing.get_args(LoraType.__value__):
+        raise ValueError(f"Unknown LoRA type {lora_type!r} (expected one of {typing.get_args(LoraType.__value__)})")
 
 
 def _config_accessor[T](
@@ -37,22 +54,35 @@ class TrainingConfig:
     dataset: Dataset
     config_toml: SmartTomlTable = field(converter=benedict)
     protected_tags: Tags
-    sample_prompts: list[str]  # Not a list of tags because a prompt can have natural language and order matters.
+    sample_prompts: list[Prompt]
     config_toml_path: pathlib.Path | None = None
     
     @classmethod
-    def make_anima_style(
+    def from_preset(
         cls,
         name: str,
         dataset: Dataset,
         preset_name: str,
         trigger: str,
         *,
+        model: TrainedModel,
+        lora_type: LoraType,
         extra_protected: TagsLike = "",
-        extra_sample_pos: str = "",
-        extra_sample_neg: str = "",
+        sample_prompts: list[Prompt] | None = None,
         desired_steps: int = 2000,
     ) -> TrainingConfig:
+        """
+        :param preset_name: The name of a config file in `Config.training_config_presets_path` (without `.toml`).
+        :param model: The base model (its paths are taken from `Config`).
+        :param lora_type: What the LoRA is for.
+        :param sample_prompts: Defaults to the one made by `Config.make_sample_prompt`. To tweak it, make it with
+            the same function first, e.g.
+            `[Config.get().make_sample_prompt(model, lora_type, trigger).apply(lambda p: p.pos.add("extra", "outdoors"))]`.
+        """
+        
+        check_model(model)
+        check_lora_type(lora_type)
+        
         cfg = Config.get()
         
         assert not re.search(r"[\/\\]|\.\.", preset_name)
@@ -67,10 +97,8 @@ class TrainingConfig:
         
         protected_tags = Tags.cast(trigger).add(extra_protected)
         
-        sample_prompts = [
-            # TODO: Escape parentheses in the trigger here!
-            cfg.make_style_sample_prompt(trigger, extra_pos=extra_sample_pos, extra_neg=extra_sample_neg)
-        ]
+        if sample_prompts is None:
+            sample_prompts = [cfg.make_sample_prompt(model, lora_type, trigger)]
         
         result = cls(
             dataset=dataset,
@@ -79,10 +107,12 @@ class TrainingConfig:
             sample_prompts=sample_prompts,
         )
         
-        result.config_toml["general_args.args.pretrained_model_name_or_path"] = (cfg.anima_model).as_posix()
-        result.config_toml["anima_args.args.pretrained_model_name_or_path"] = (cfg.anima_model).as_posix()
-        result.config_toml["anima_args.args.qwen3"] = (cfg.anima_te).as_posix()
-        result.config_toml["anima_args.args.vae"] = (cfg.anima_vae).as_posix()
+        match model:
+            case "anima":
+                result.config_toml["general_args.args.pretrained_model_name_or_path"] = (cfg.anima_model).as_posix()
+                result.config_toml["anima_args.args.pretrained_model_name_or_path"] = (cfg.anima_model).as_posix()
+                result.config_toml["anima_args.args.qwen3"] = (cfg.anima_te).as_posix()
+                result.config_toml["anima_args.args.vae"] = (cfg.anima_vae).as_posix()
         
         result.name = name
         
@@ -131,7 +161,10 @@ class TrainingConfig:
         if protected_tags:
             pathlib.Path(self.protected_tags_file).write_text(self.protected_tags.to_plain(trailing_comma=False))
         if sample_prompts:
-            pathlib.Path(self.sample_prompts_file).write_text("\n".join(self.sample_prompts))
+            pathlib.Path(self.sample_prompts_file).write_text(
+                "\n".join(prompt.to_kohya() for prompt in self.sample_prompts),
+                encoding="utf-8",
+            )
     
     @_config_accessor("saving_args.args.output_name")
     def name(self) -> str:
@@ -205,5 +238,9 @@ class TrainingConfig:
 # - easy tweaking of parameters, backed by intellisense
 
 __all__ = [
+    "TrainedModel",
+    "LoraType",
+    "check_model",
+    "check_lora_type",
     "TrainingConfig",
 ]

@@ -8,6 +8,7 @@ from loguru import logger
 
 if typing.TYPE_CHECKING:
     from sd_toolkit.tag_lookup import TagLookup
+    from sd_toolkit.training import Prompt, TrainedModel, LoraType
 
 
 class Config:
@@ -80,13 +81,46 @@ class Config:
     def training_config_presets_path(self) -> pathlib.Path | None:
         return self.CONFIG_DIR / "presets"
     
-    def make_style_sample_prompt(self, trigger: str, *, extra_pos: str = "", extra_neg: str = "") -> str:
-        return f"masterpiece, best quality, {trigger}, {extra_pos} --n {extra_neg} --w 1024 --h 1024 --d 123 --l 4.0 --s 32"
+    def make_sample_prompt(self, model: TrainedModel, lora_type: LoraType, trigger: str) -> Prompt:
+        """
+        The default sample prompt used when training a LoRA. Further chunks can be added to the result (see
+        `PromptChunks`), but it's recommended to keep the names of these: `"quality"` and `"trigger"` in `pos`,
+        `"quality"` in `neg`.
+        
+        :param model: The base model.
+        :param lora_type: What the LoRA is for.
+        :param trigger: The trigger tag(s). Note that it's escaped as needed (see `Prompt.to_kohya`).
+        """
+        
+        # Imported here because `sd_toolkit.training` imports this module
+        from sd_toolkit.training import Prompt, check_model, check_lora_type
+        
+        check_model(model)
+        check_lora_type(lora_type)
+        
+        return Prompt(
+            pos=dict(quality="masterpiece, best quality", trigger=trigger),
+            neg=dict(quality="lowres, worst quality, low quality"),
+            width=1024,
+            height=1024,
+            seed=123,
+            steps=32,
+            cfg_scale=4.0,
+        )
     
     @property
     def pixiv_tag_lookup(self) -> TagLookup:
         self._fail()
-
+    
+    @property
+    def video_preview_size_limit(self) -> int | None:
+        """
+        Videos larger than this (in bytes) aren't sent to the widgets unless requested (by pressing play):
+        only their first frame is shown until then. `None` means no limit. Defaults to 32MB
+        """
+        
+        return 32 << 20
+    
     @property
     def image_viewer_command(self) -> list[str] | None:
         """

@@ -3,15 +3,20 @@
   import IconLoader from "@lucide/svelte/icons/loader-circle";
   import IconCheck from "@lucide/svelte/icons/check";
   import IconAlert from "@lucide/svelte/icons/circle-alert";
+  import IconPlay from "@lucide/svelte/icons/play";
   import { fade } from "svelte/transition";
 
   import type { ImageButton, MarkStyle } from "./types";
   import type { Notice } from "./notifier.svelte";
+  import type { DeferredVideo } from "./imageLoader";
 
   interface Props {
     url: string | null;
     /** The mime type of `url`. Videos are shown with a player. */
     mime?: string;
+    /** If set, `url` is only the first frame of this video, and a play button loads it (see `onplay`). */
+    deferred?: DeferredVideo | null;
+    onplay?: () => void;
     loading?: boolean;
     error?: string | null;
     badge?: MarkStyle | null;
@@ -26,6 +31,8 @@
   let {
     url,
     mime = "",
+    deferred = null,
+    onplay,
     loading = false,
     error = null,
     badge = null,
@@ -34,6 +41,23 @@
     content,
     class: extraClass = "",
   }: Props = $props();
+
+  function formatSize(bytes: number): string {
+    const units = ["B", "KB", "MB", "GB"];
+    let value = bytes;
+    let unit = 0;
+    while (value >= 1024 && unit < units.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    return `${value.toFixed(unit == 0 ? 0 : 1)} ${units[unit]}`;
+  }
+
+  function formatDuration(seconds: number): string {
+    const minutes = Math.floor(seconds / 60);
+    const rest = Math.floor(seconds % 60);
+    return `${minutes}:${rest.toString().padStart(2, "0")}`;
+  }
 </script>
 
 <div class={[
@@ -47,6 +71,21 @@
     <video src={url} class="w-full h-full object-contain aspect-square" controls loop autoplay muted></video>
   {:else if url}
     <img src={url} alt="Preview" class="w-full h-full object-contain aspect-square"/>
+    {#if deferred}
+      <button
+        class="absolute inset-0 m-auto w-fit h-fit flex flex-col items-center gap-1 text-white disabled:opacity-60 group"
+        title="Load and play the video"
+        disabled={loading}
+        onclick={onplay}
+      >
+        <span class="grid place-items-center w-16 h-16 rounded-full bg-black/50 group-hover:bg-black/70 transition-colors">
+          <IconPlay class="w-8 h-8 ml-1" fill="currentColor" />
+        </span>
+        <span class="px-2 py-0.5 rounded-full bg-black/50 text-xs tabular-nums">
+          {deferred.duration !== null ? `${formatDuration(deferred.duration)} · ` : ""}{formatSize(deferred.size)}
+        </span>
+      </button>
+    {/if}
   {:else if error}
     <span class="text-red-500 text-sm text-center p-4 break-all">{error}</span>
   {:else if !loading}

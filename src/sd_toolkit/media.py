@@ -278,6 +278,29 @@ def media_size(path: pathlib.Path) -> tuple[int, int]:
                 return opened.size
 
 
+def duration(path: pathlib.Path) -> float:
+    """
+    The duration of the file in seconds (0 for still images).
+    """
+    
+    match media_kind(path):
+        case "video":
+            with av.open(str(path)) as container:
+                if container.duration is not None:
+                    return container.duration / av.time_base
+            times = frame_times(path)
+            return times[-1] if times else 0.0
+        case "ugoira":
+            return sum(ugoira_delays(path)) / 1000
+        case "image":
+            total = 0
+            with Image.open(path) as opened:
+                for idx in range(getattr(opened, "n_frames", 1)):
+                    opened.seek(idx)
+                    total += opened.info.get("duration", 0)
+            return total / 1000
+
+
 def is_animated(path: pathlib.Path) -> bool:
     """
     Whether the file has multiple frames (videos and ugoiras always count as animated).
@@ -303,5 +326,6 @@ __all__ = [
     "frame_times",
     "read_frame",
     "media_size",
+    "duration",
     "is_animated",
 ]

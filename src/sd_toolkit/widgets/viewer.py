@@ -14,6 +14,7 @@ from sd_toolkit.tags import Tag, Tags, tag_category, tag_origin, tag_confidence,
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.image import img_crop_box, img_frame_idx
 from sd_toolkit import media
+from sd_toolkit.config import Config
 from sd_toolkit.widgets.base import Messages, Buffers, command, use_cattrs, BaseWidget
 
 
@@ -98,12 +99,36 @@ class GetImageRequest:
     """
     If specified, a thumbnail fitting into a square with this side is returned instead of the full image.
     """
+    full: bool = False
+    """
+    Return videos in full even if they exceed `Config.video_preview_size_limit`.
+    """
+
+
+@define
+class DeferredVideo:
+    """
+    Describes a video that wasn't sent in full (see `Config.video_preview_size_limit`).
+    """
+    
+    size: int
+    """
+    The file size in bytes.
+    """
+    duration: float | None
+    """
+    In seconds, if known.
+    """
 
 
 @define
 class GetImageResponse:
     key: str
     mime: str
+    deferred: DeferredVideo | None = None
+    """
+    If set, the returned image is only the first frame of this video. It's loaded with `full=True`.
+    """
 
 
 def image_key(path: pathlib.Path) -> str:
@@ -121,12 +146,13 @@ def image_key(path: pathlib.Path) -> str:
 @cachetools.cached(
     cache=cachetools.LRUCache(maxsize=256 * 2**20, getsizeof=lambda value: len(value[1])),
 )
-def _read_image(path: pathlib.Path, key: str, thumbnail: int | None) -> tuple[str, bytes]:
+def _read_image(path: pathlib.Path, key: str, thumbnail: int | None, *, poster: bool = False) -> tuple[str, bytes]:
     # Note: `key` is only here to invalidate the cache when the file changes.
+    # `poster` returns the first frame in full size instead of the full file.
     
     kind = media.media_kind(path)
     
-    if thumbnail is None:
+    if thumbnail is None and not poster:
         if kind == "ugoira":
             # Browsers can't show ugoiras, so they're converted to animated images
             return "image/webp", media.ugoira_to_webp(path)
@@ -145,7 +171,8 @@ def _read_image(path: pathlib.Path, key: str, thumbnail: int | None) -> tuple[st
             image = opened.convert("RGBA" if has_alpha else "RGB")
     else:
         image = media.read_frame(path, 0)
-        image.thumbnail((thumbnail, thumbnail))
+        if thumbnail is not None:
+            image.thumbnail((thumbnail, thumbnail))
         has_alpha = image.mode == "RGBA"
     
     result = io.BytesIO()
@@ -153,7 +180,7 @@ def _read_image(path: pathlib.Path, key: str, thumbnail: int | None) -> tuple[st
         image.save(result, "PNG")
         return "image/png", result.getvalue()
     
-    image.save(result, "JPEG", quality=85)
+    image.save(result, "JPEG", quality=85 if thumbnail is not None else 92)
     return "image/jpeg", result.getvalue()
 
 
@@ -475,9 +502,28 @@ class ImageViewerWidget(BaseWidget):
         if not key:
             raise FileNotFoundError(f"{path} does not exist")
         
-        mime_type, data = _read_image(path, key, msg.thumbnail)
+        deferred = self._deferred_video(path) if msg.thumbnail is None and not msg.full else None
+        mime_type, data = _read_image(path, key, msg.thumbnail, poster=deferred is not None)
         
-        return GetImageResponse(key=key, mime=mime_type), [data]
+        return GetImageResponse(key=key, mime=mime_type, deferred=deferred), [data]
+    
+    @staticmethod
+    def _deferred_video(path: pathlib.Path) -> DeferredVideo | None:
+        limit = Config.get().video_preview_size_limit
+        if limit is None or not media.is_video(path):
+            return None
+        
+        size = path.stat().st_size
+        if size <= limit:
+            return None
+        
+        try:
+            duration = media.duration(path)
+        except Exception:
+            logger.opt(exception=True).warning(f"Failed to read the duration of {path}")
+            duration = None
+        
+        return DeferredVideo(size=size, duration=duration)
 
 
 __all__ = [

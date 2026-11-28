@@ -11,7 +11,7 @@
   import type { AnyModel, Experimental } from "./anywidget.svelte";
   import { useTrait, sendMessage, invoke } from "./anywidget.svelte";
   import { Notifier, ActionStatus } from "./notifier.svelte";
-  import type { ImageLoader } from "./imageLoader";
+  import type { ImageLoader, DeferredVideo } from "./imageLoader";
   import type { Shortcut, ShortcutHelp } from "./hotkeys";
   import type { ImageButton, SwitchImageEvent, ViewerImage, ViewerTraits } from "./types";
   import NavBar from "./NavBar.svelte";
@@ -76,6 +76,7 @@
 
   let imageUrl: string | null = $state(null);
   let imageMime: string = $state("");
+  let imageDeferred: DeferredVideo | null = $state(null);
   let loadedKey: string = $state("");
   let loading: boolean = $state(false);
   let error: string | null = $state(null);
@@ -87,6 +88,7 @@
 
     if (!key || !loadImage) {
       imageUrl = null;
+      imageDeferred = null;
       loadedKey = "";
       loading = false;
       error = !key && imagePath.value ? `Cannot find ${imagePath.value}` : null;
@@ -101,6 +103,7 @@
         if (cancelled) return;
         imageUrl = result.url;
         imageMime = result.mime;
+        imageDeferred = result.deferred;
         loadedKey = result.key;
         loading = false;
         error = null;
@@ -122,6 +125,31 @@
 
     return () => { cancelled = true; };
   });
+
+  /** Loads the video in full, if only its first frame was loaded (see `DeferredVideo`). */
+  function loadDeferred() {
+    const idx = imageIdx.value;
+    const key = imageKey.value;
+    if (!imageDeferred || !key) return;
+
+    loading = true;
+    loader.load({ idx, full: true }, key).then(
+      (result) => {
+        // The image may have changed in the meantime
+        if (imageIdx.value != idx || imageKey.value != key) return;
+        imageUrl = result.url;
+        imageMime = result.mime;
+        imageDeferred = result.deferred;
+        loadedKey = result.key;
+        loading = false;
+      },
+      (e) => {
+        if (imageIdx.value != idx || imageKey.value != key) return;
+        loading = false;
+        notifier.show(`Failed to load the video: ${e}`, "error");
+      },
+    );
+  }
 
   async function goToImage(event: SwitchImageEvent) {
     const idx = Math.max(0, Math.min(event.idx, maxIdx));
@@ -200,6 +228,8 @@
         class="h-full max-h-[70vw] shrink-0"
         url={imageUrl}
         mime={imageMime}
+        deferred={imageDeferred}
+        onplay={loadDeferred}
         {loading}
         {error}
         {badge}

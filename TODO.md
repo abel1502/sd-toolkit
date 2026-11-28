@@ -27,7 +27,6 @@
     - Tag dropout
     - Models in non-diffusers format?
   - Also expose configs publicly
-- In TaggerConfig, add `\` to the sample prompts automatically. Also some convenience wrapper for making a prompt from only the substantial part.
 - Add an API wrapper for sd-webui-forge-neo
   - Here or in idofront. In fact, maybe merge idofront into here?
 - Embedding generation with a vision model, then guided clustering (i.e. boolean tag prediction)?
