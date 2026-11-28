@@ -6,6 +6,14 @@ export interface VideoSettings {
   muted: boolean;
 }
 
+/**
+ * Whether to convert all the videos to the formats that restricted players support (see `media.to_compatible_mp4`
+ * on the Python side) before playing them. That's needed in Electron apps (VS Code in particular), whose builds of
+ * Chromium may lack codecs: VS Code can't play WebM at all, nor AAC audio (the usual one in MP4s), so videos would
+ * fail to load or play without sound. Elsewhere, only the videos that fail to load are converted (see `Viewer`).
+ */
+export const restrictedPlayer: boolean = /\bElectron\//.test(globalThis.navigator?.userAgent ?? "");
+
 const DEFAULTS: VideoSettings = { autoplay: true, loop: true, muted: true };
 
 /**

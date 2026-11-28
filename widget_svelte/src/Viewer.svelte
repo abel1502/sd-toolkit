@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import { Confetti } from "svelte-confetti";
   import { slide } from "svelte/transition";
   import IconZoomIn from "@lucide/svelte/icons/zoom-in";
@@ -9,8 +10,6 @@
   import IconSaveOff from "@lucide/svelte/icons/save-off";
   import IconLayoutGrid from "@lucide/svelte/icons/layout-grid";
   import IconImage from "@lucide/svelte/icons/image";
-  import IconVolume from "@lucide/svelte/icons/volume-2";
-  import IconVolumeOff from "@lucide/svelte/icons/volume-x";
   import IconRepeat from "@lucide/svelte/icons/repeat";
   import IconRepeatOff from "@lucide/svelte/icons/repeat-off";
   import IconPlay from "@lucide/svelte/icons/play";
@@ -27,7 +26,8 @@
   import ImagePreview from "./ImagePreview.svelte";
   import InfoPanel from "./InfoPanel.svelte";
   import GridView from "./GridView.svelte";
-  import { videoSettings } from "./videoSettings";
+  import { videoSettings, restrictedPlayer } from "./videoSettings";
+  import { viewStateOf } from "./viewState";
 
   interface Props {
     model: AnyModel<ViewerTraits>;
@@ -103,10 +103,27 @@
   let loading: boolean = $state(false);
   let error: string | null = $state(null);
 
+  /** The keys of the videos that failed to play, which are requested in a compatible format instead. */
+  const incompatibleVideos = new SvelteSet<string>();
+
+  function videoOptions(key: string | null): { compatible?: boolean } {
+    return restrictedPlayer || (key !== null && incompatibleVideos.has(key)) ? { compatible: true } : {};
+  }
+
+  function onVideoError() {
+    const key = loadedKey;
+    if (!key || restrictedPlayer || incompatibleVideos.has(key)) {
+      notifier.show("The browser can't play the video", "error");
+      return;
+    }
+    incompatibleVideos.add(key);
+  }
+
   $effect(() => {
     const idx = imageIdx.value;
     const key = imageKey.value;
     const count = imageCount.value;
+    const options = videoOptions(key);
 
     // Note: Nothing is loaded in the grid view (the image may be a large video)
     if (!key || !loadImage || grid.value) {
@@ -121,7 +138,7 @@
     let cancelled = false;
     loading = true;
 
-    loader.load({ idx }, key).then(
+    loader.load({ idx, ...options }, key).then(
       (result) => {
         if (cancelled) return;
         imageUrl = result.url;
@@ -142,7 +159,7 @@
 
     for (const delta of [1, -1, 2]) {
       if (idx + delta >= 0 && idx + delta < count) {
-        loader.prefetch({ idx: idx + delta });
+        loader.prefetch({ idx: idx + delta, ...videoOptions(null) });
       }
     }
 
@@ -156,7 +173,7 @@
     if (!imageDeferred || !key) return;
 
     loading = true;
-    loader.load({ idx, full: true }, key).then(
+    loader.load({ idx, full: true, ...videoOptions(key) }, key).then(
       (result) => {
         // The image may have changed in the meantime
         if (imageIdx.value != idx || imageKey.value != key) return;
@@ -174,12 +191,22 @@
     );
   }
 
+  const viewState = viewStateOf(_model);
+
   /** The highlighted image in the grid view. */
-  let gridCursor: number = $state(untrack(() => Math.max(0, Math.min(imageIdx.value, imageCount.value - 1))));
+  let gridCursor: number = $state(untrack(() => viewState.gridCursor ?? Math.max(0, Math.min(imageIdx.value, imageCount.value - 1))));
+  let gridScroll: number | null = $state(viewState.gridScroll);
   let gridColumns: number = $state(1);
+
+  $effect(() => {
+    viewState.gridCursor = gridCursor;
+    viewState.gridScroll = gridScroll;
+  });
 
   function showGrid() {
     gridCursor = Math.max(0, Math.min(imageIdx.value, imageCount.value - 1));
+    // Centered on the current image
+    gridScroll = null;
     grid.value = true;
   }
 
@@ -216,11 +243,6 @@
   let isVideo = $derived(imageMime.startsWith("video/") && !imageDeferred);
 
   let videoButtons: ImageButton[] = $derived(isVideo ? [
-    {
-      icon: $videoSettings.muted ? IconVolumeOff : IconVolume,
-      title: $videoSettings.muted ? "Sound is off (click to turn it on)" : "Sound is on (click to turn it off)",
-      onclick: () => videoSettings.update((settings) => ({ ...settings, muted: !settings.muted })),
-    },
     {
       icon: $videoSettings.loop ? IconRepeat : IconRepeatOff,
       title: $videoSettings.loop ? "Videos loop (click to play them once)" : "Videos play once (click to loop them)",
@@ -304,6 +326,7 @@
       bind:size={gridSize.value}
       cursor={gridCursor}
       bind:columns={gridColumns}
+      bind:scrollPosition={gridScroll}
       notice={notifier.current}
       onopen={openFromGrid}
       onaction={gridAction && ((idx, event) => {
@@ -311,41 +334,45 @@
         return gridAction(idx, event);
       })}
     />
-  {:else if isDone}
-    <div class="grid place-items-center h-16 border border-green-300 p-4 rounded-lg bg-green-200 shadow-sm">
-      {#if imageCount.value > 0}
-        <Confetti x={[-width / 400.0, width / 400.0]} y={[-0.5, 0.25]} amount={100} />
-      {/if}
-      <span class="text-green-800 font-bold absolute">Done!</span>
-    </div>
-  {:else if imageCount.value == 0}
-    <div class="grid place-items-center h-16 border border-gray-300 p-4 rounded-lg bg-gray-100 text-gray-500">
-      The dataset is empty
-    </div>
   {:else}
-    <div class={["flex flex-row gap-6 resize-y min-h-48 overflow-hidden", areaClass]} transition:slide>
-      <ImagePreview
-        class="h-full max-h-[70vw] shrink-0"
-        url={imageUrl}
-        mime={imageMime}
-        deferred={imageDeferred}
-        onplay={loadDeferred}
-        {loading}
-        {error}
-        {badge}
-        buttons={allButtons}
-        notice={notifier.current}
-        content={imageContent && (!loadImage || imageUrl || loading) ? imageContentSnippet : undefined}
-      />
-
-      <!-- Padded, so that the outlines (rings) of the elements at the edges aren't clipped -->
-      <div class="flex-1 min-w-0 p-1 overflow-y-auto scrollbar-hidden flex flex-col gap-3">
-        {#if showInfo}
-          <InfoPanel items={imageInfo.value} />
+    <!-- Nested, so that the (local) transition doesn't play when switching to and from the grid view -->
+    {#if isDone}
+      <div class="grid place-items-center h-16 border border-green-300 p-4 rounded-lg bg-green-200 shadow-sm">
+        {#if imageCount.value > 0}
+          <Confetti x={[-width / 400.0, width / 400.0]} y={[-0.5, 0.25]} amount={100} />
         {/if}
-        {@render side()}
+        <span class="text-green-800 font-bold absolute">Done!</span>
       </div>
-    </div>
+    {:else if imageCount.value == 0}
+      <div class="grid place-items-center h-16 border border-gray-300 p-4 rounded-lg bg-gray-100 text-gray-500">
+        The dataset is empty
+      </div>
+    {:else}
+      <div class={["flex flex-row gap-6 resize-y min-h-48 overflow-hidden", areaClass]} transition:slide>
+        <ImagePreview
+          class="h-full max-h-[70vw] shrink-0"
+          url={imageUrl}
+          mime={imageMime}
+          deferred={imageDeferred}
+          onplay={loadDeferred}
+          onvideoerror={onVideoError}
+          {loading}
+          {error}
+          {badge}
+          buttons={allButtons}
+          notice={notifier.current}
+          content={imageContent && (!loadImage || imageUrl || loading) ? imageContentSnippet : undefined}
+        />
+
+        <!-- Padded, so that the outlines (rings) of the elements at the edges aren't clipped -->
+        <div class="flex-1 min-w-0 p-1 overflow-y-auto scrollbar-hidden flex flex-col gap-3">
+          {#if showInfo}
+            <InfoPanel items={imageInfo.value} />
+          {/if}
+          {@render side()}
+        </div>
+      </div>
+    {/if}
   {/if}
 
   {#if !grid.value}

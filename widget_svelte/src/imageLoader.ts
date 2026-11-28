@@ -17,7 +17,7 @@ export interface LoadedImage {
   deferred: DeferredVideo | null;
 }
 
-type ImageOptions = { thumbnail?: number, full?: boolean };
+type ImageOptions = { thumbnail?: number, full?: boolean, compatible?: boolean };
 export type ImageRequest = ({ idx: number } | { path: string }) & ImageOptions;
 
 interface Entry {

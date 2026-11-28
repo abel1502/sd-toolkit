@@ -3,6 +3,7 @@ import pathlib
 import importlib
 import importlib.util
 import inspect
+import datetime
 
 import platformdirs
 from loguru import logger
@@ -135,12 +136,29 @@ class Config:
     @property
     def thumbnail_cache_dir(self) -> pathlib.Path | None:
         """
-        Where the widgets cache the thumbnails of the grid view. `None` disables the on-disk cache.
-        Defaults to a directory in the user cache directory of the OS. Stale thumbnails aren't removed automatically,
-        but the directory can be cleared at any time.
+        Where the widgets cache the thumbnails of the grid view (see `ThumbnailCache`). `None` disables the
+        on-disk cache. Defaults to a directory in the user cache directory of the OS.
         """
         
         return platformdirs.user_cache_path("sd_toolkit", appauthor=False) / "thumbnails"
+    
+    @property
+    def thumbnail_cache_max_age(self) -> datetime.timedelta | None:
+        """
+        Cached thumbnails that weren't used for this long are removed automatically. `None` means never.
+        Defaults to 60 days.
+        """
+        
+        return datetime.timedelta(days=60)
+    
+    @property
+    def thumbnail_cache_max_size(self) -> int | None:
+        """
+        The least recently used thumbnails are removed automatically to keep the cache under this size (in bytes).
+        `None` means no limit. Defaults to 1GB.
+        """
+        
+        return 1 << 30
     
     @property
     def max_image_pixels(self) -> int | None:

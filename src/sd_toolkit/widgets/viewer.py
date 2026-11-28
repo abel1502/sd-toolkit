@@ -2,8 +2,6 @@ import typing
 import pathlib
 import mimetypes
 import io
-import hashlib
-import os
 
 import ipywidgets
 import traitlets
@@ -17,6 +15,7 @@ from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.image import img_crop_box, img_frame_idx
 from sd_toolkit import media
 from sd_toolkit.config import Config
+from sd_toolkit.thumbnail_cache import ThumbnailCache
 from sd_toolkit.widgets.base import Messages, Buffers, command, use_cattrs, BaseWidget
 
 
@@ -126,6 +125,10 @@ class GetImageRequest:
     """
     Return videos in full even if they exceed `Config.video_preview_size_limit`.
     """
+    compatible: bool = False
+    """
+    Convert videos to formats that restricted players can play too (see `media.to_compatible_mp4`).
+    """
 
 
 @define
@@ -166,60 +169,42 @@ def image_key(path: pathlib.Path) -> str:
         return ""
 
 
-_THUMBNAIL_MIME_SUFFIXES: typing.Final[dict[str, str]] = {"image/jpeg": ".jpg", "image/png": ".png"}
-
-
-def _thumbnail_cache_file(path: pathlib.Path, key: str, thumbnail: int) -> pathlib.Path | None:
-    cache_dir = Config.get().thumbnail_cache_dir
-    if cache_dir is None:
-        return None
-    
-    digest = hashlib.sha256(f"{key}|{thumbnail}".encode()).hexdigest()
-    # Note: Split into subdirectories, so that no single directory gets too large
-    return cache_dir / digest[:2] / digest[2:32]
-
-
 def _read_thumbnail(path: pathlib.Path, key: str, thumbnail: int) -> tuple[str, bytes]:
-    cache_file = _thumbnail_cache_file(path, key, thumbnail)
-    if cache_file is not None:
-        for mime_type, suffix in _THUMBNAIL_MIME_SUFFIXES.items():
-            try:
-                return mime_type, cache_file.with_suffix(suffix).read_bytes()
-            except FileNotFoundError:
-                pass
+    cache = ThumbnailCache.get()
+    if (cached := cache.read(key, thumbnail)) is not None:
+        return cached
     
-    mime_type, data = _render_image(path, thumbnail, poster=False)
-    
-    if cache_file is not None:
-        try:
-            cache_file.parent.mkdir(parents=True, exist_ok=True)
-            # Written under a temporary name first, so that other kernels never read a partial file
-            tmp_file = cache_file.with_suffix(f".{os.getpid()}.tmp")
-            tmp_file.write_bytes(data)
-            tmp_file.replace(cache_file.with_suffix(_THUMBNAIL_MIME_SUFFIXES[mime_type]))
-        except OSError:
-            logger.opt(exception=True).warning(f"Failed to cache the thumbnail of {path} in {cache_file}")
-    
+    mime_type, data = _render_image(path, thumbnail, poster=False, compatible=False)
+    cache.write(key, thumbnail, mime_type, data)
     return mime_type, data
 
 
 @cachetools.cached(
     cache=cachetools.LRUCache(maxsize=256 << 20, getsizeof=lambda value: len(value[1])),
 )
-def _read_image(path: pathlib.Path, key: str, thumbnail: int | None, *, poster: bool = False) -> tuple[str, bytes]:
+def _read_image(
+    path: pathlib.Path,
+    key: str,
+    thumbnail: int | None,
+    *,
+    poster: bool = False,
+    compatible: bool = False,
+) -> tuple[str, bytes]:
     # Note: `key` is only here to invalidate the cache when the file changes.
     # `poster` returns the first frame in full size instead of the full file.
     
     if thumbnail is not None:
         return _read_thumbnail(path, key, thumbnail)
     
-    return _render_image(path, thumbnail, poster=poster)
+    return _render_image(path, thumbnail, poster=poster, compatible=compatible)
 
 
-def _render_image(path: pathlib.Path, thumbnail: int | None, *, poster: bool) -> tuple[str, bytes]:
+def _render_image(path: pathlib.Path, thumbnail: int | None, *, poster: bool, compatible: bool) -> tuple[str, bytes]:
     kind = media.media_kind(path)
     
     if thumbnail is None and not poster:
+        if kind == "video" and compatible:
+            return "video/mp4", media.to_compatible_mp4(path)
         if kind == "ugoira":
             # Browsers can't show ugoiras, so they're converted to animated images
             return "image/webp", media.ugoira_to_webp(path)
@@ -629,7 +614,7 @@ class ImageViewerWidget(BaseWidget):
             raise FileNotFoundError(f"{path} does not exist")
         
         deferred = self._deferred_video(path) if msg.thumbnail is None and not msg.full else None
-        mime_type, data = _read_image(path, key, msg.thumbnail, poster=deferred is not None)
+        mime_type, data = _read_image(path, key, msg.thumbnail, poster=deferred is not None, compatible=msg.compatible)
         
         return GetImageResponse(key=key, mime=mime_type, deferred=deferred), [data]
     

@@ -18,6 +18,8 @@
     /** If set, `url` is only the first frame of this video, and a play button loads it (see `onplay`). */
     deferred?: DeferredVideo | null;
     onplay?: () => void;
+    /** Called when the browser can't play the video (e.g. its format or codec isn't supported). */
+    onvideoerror?: () => void;
     loading?: boolean;
     error?: string | null;
     badge?: MarkStyle | null;
@@ -34,6 +36,7 @@
     mime = "",
     deferred = null,
     onplay,
+    onvideoerror,
     loading = false,
     error = null,
     badge = null,
@@ -77,6 +80,11 @@
       loop={$videoSettings.loop}
       autoplay={$videoSettings.autoplay}
       bind:muted={$videoSettings.muted}
+      onerror={onvideoerror}
+      onloadedmetadata={(event) => {
+        // Note: Browsers may "play" a video whose codec they don't support without an error, showing nothing
+        if (event.currentTarget.videoWidth == 0) onvideoerror?.();
+      }}
     ></video>
   {:else if url}
     <img src={url} alt="Preview" class="w-full h-full object-contain aspect-square"/>

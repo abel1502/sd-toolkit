@@ -36,6 +36,7 @@ from sd_toolkit.widgets import (
 )
 from sd_toolkit.gallery_dl import BaseGalleryDLPost, BaraagPost, DanbooruPost, GelbooruPost, KemonoPost, MastodonPost, PawchivePost, PixivPost, UnknownPost
 from sd_toolkit.config import Config
+from sd_toolkit.thumbnail_cache import ThumbnailCache
 from sd_toolkit.autotag import (
     Autotagger,
     AutotaggerConfig,
@@ -113,4 +114,5 @@ __all__ = [
     "BDTMAutotaggerConfig",
     "WDv3Autotagger",
     "WDv3AutotaggerConfig",
+    "ThumbnailCache",
 ]

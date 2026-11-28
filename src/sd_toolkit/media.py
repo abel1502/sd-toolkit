@@ -211,6 +211,77 @@ def _read_video_frame(path: pathlib.Path, idx: int) -> Image.Image:
         return last.to_image()
 
 
+_COMPATIBLE_VIDEO_CODECS: typing.Final[frozenset[str]] = frozenset({"h264"})
+_COMPATIBLE_AUDIO_CODECS: typing.Final[frozenset[str]] = frozenset({"mp3", "mp3float"})
+_MP3_SAMPLE_RATES: typing.Final[frozenset[int]] = frozenset({32000, 44100, 48000})
+
+
+def to_compatible_mp4(path: pathlib.Path) -> bytes:
+    """
+    Converts a video to the formats that even restricted players support: H.264 video and MP3 audio in an MP4.
+    E.g. VS Code can't play WebM at all, nor AAC audio (the usual one in MP4s). Only the streams that aren't
+    in these formats already are re-encoded, the rest are copied as is.
+    """
+    
+    result = io.BytesIO()
+    
+    with av.open(str(path)) as source, av.open(result, "w", format="mp4") as dest:
+        in_video = source.streams.video[0]
+        in_audio = source.streams.audio[0] if source.streams.audio else None
+        
+        copy_video = in_video.codec_context.name in _COMPATIBLE_VIDEO_CODECS
+        if copy_video:
+            out_video = dest.add_stream_from_template(in_video)
+        else:
+            out_video = dest.add_stream("libx264", rate=in_video.average_rate or 30)
+            # Note: yuv420p (the most compatible pixel format) requires even sizes
+            out_video.width = max(2, in_video.codec_context.width // 2 * 2)
+            out_video.height = max(2, in_video.codec_context.height // 2 * 2)
+            out_video.pix_fmt = "yuv420p"
+            out_video.codec_context.time_base = in_video.time_base
+            out_video.options = {"preset": "veryfast", "crf": "20"}
+        
+        out_audio = None
+        copy_audio = False
+        if in_audio is not None:
+            copy_audio = in_audio.codec_context.name in _COMPATIBLE_AUDIO_CODECS
+            if copy_audio:
+                out_audio = dest.add_stream_from_template(in_audio)
+            else:
+                rate = in_audio.rate if in_audio.rate in _MP3_SAMPLE_RATES else 44100
+                layout = "mono" if in_audio.codec_context.channels == 1 else "stereo"
+                # Note: PyAV resamples the frames to the encoder's format by itself
+                out_audio = dest.add_stream("libmp3lame", rate=rate, layout=layout)
+        
+        streams = [in_video] + ([in_audio] if in_audio is not None else [])
+        for packet in source.demux(*streams):
+            is_video = packet.stream is in_video
+            out_stream = out_video if is_video else out_audio
+            assert out_stream is not None
+            
+            if copy_video if is_video else copy_audio:
+                if packet.dts is None:
+                    # The flushing packet
+                    continue
+                packet.stream = out_stream
+                dest.mux(packet)
+                continue
+            
+            for frame in packet.decode():
+                if is_video:
+                    frame = frame.reformat(width=out_video.width, height=out_video.height, format="yuv420p")
+                else:
+                    # Let the encoder assign the timestamps, since the resampling changes the frame sizes
+                    frame.pts = None
+                dest.mux(out_stream.encode(frame))
+        
+        for out_stream, copied in ((out_video, copy_video), (out_audio, copy_audio)):
+            if out_stream is not None and not copied:
+                dest.mux(out_stream.encode(None))
+    
+    return result.getvalue()
+
+
 # Images
 
 @functools.lru_cache(maxsize=65536)
@@ -360,6 +431,7 @@ __all__ = [
     "is_media_file",
     "ugoira_delays",
     "ugoira_to_webp",
+    "to_compatible_mp4",
     "frame_count",
     "frame_times",
     "read_frame",

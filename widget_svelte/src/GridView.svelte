@@ -23,6 +23,8 @@
     cursor: number;
     /** The number of columns (set by the grid). */
     columns?: number;
+    /** The scroll position, kept up to date by the grid. If `null` initially, the grid is centered on the cursor. */
+    scrollPosition?: number | null;
     /** Called on a click (unless `onaction` handled it). */
     onopen: (idx: number) => void;
     /** Widget-specific actions (e.g. on Shift+click). Returns whether the click was handled. */
@@ -42,6 +44,7 @@
     size = $bindable(),
     cursor,
     columns = $bindable(1),
+    scrollPosition = $bindable(null),
     onopen,
     onaction,
     notice = null,
@@ -146,12 +149,18 @@
     }
   }
 
-  // Initially, the current image is centered
+  // Initially, the previous scroll position is restored, or the current image is centered
   let initiallyRevealed = false;
   $effect(() => {
     if (initiallyRevealed || !scroller || viewHeight == 0 || width == 0) return;
     initiallyRevealed = true;
-    untrack(() => reveal(cursor, true));
+    untrack(() => {
+      if (scrollPosition !== null) {
+        scroller!.scrollTop = scrollPosition;
+      } else {
+        reveal(cursor, true);
+      }
+    });
   });
 
   // Keeps the cursor in view when moving it with the keyboard
@@ -192,9 +201,21 @@
     bind:this={scroller}
     bind:clientWidth={width}
     bind:clientHeight={viewHeight}
-    onscroll={(event) => { scrollTop = event.currentTarget.scrollTop; }}
+    onscroll={(event) => {
+      scrollTop = event.currentTarget.scrollTop;
+      if (initiallyRevealed) scrollPosition = scrollTop;
+    }}
   >
-    <div class="relative" style:height="{totalHeight}px">
+    <!--
+      Clicks on the background don't move the focus, since the notebook may react to that (e.g. by scrolling to
+      the focused element, or re-rendering the output).
+    -->
+    <div
+      class="relative"
+      style:height="{totalHeight}px"
+      role="presentation"
+      onmousedown={(event) => { if (event.target === event.currentTarget) event.preventDefault(); }}
+    >
       {#each visible as idx (idx)}
         {@const mark = markStyles[marks[idx] ?? 0] ?? null}
         <div
