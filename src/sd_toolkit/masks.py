@@ -52,8 +52,6 @@ class MaskStore:
     Holds the working documents for editing masks externally.
     """
     
-    # TODO: pruning
-    
     def __init__(self, root: pathlib.Path | str):
         self.__attrs_init__(root=pathlib.Path(root))
     
