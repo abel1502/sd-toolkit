@@ -1,6 +1,3 @@
-- Migrate existing scripts in my_loras
-- Remove the old files from `C:\AI\source_images\grabber`
-
 - Training supervision module (auto-add `.civitai.info` and `.json`, callback for making previews, copy to _my)
 
 - Training process integration
@@ -38,5 +35,4 @@
       - Maybe not incorporate the raw scripts at first, but simply expose an alias?
     - "set up a directory for a lora" (templated `./scrape.ps1` + `.vscode` + `anima/[name].ipynb`)
     - May need to be at least partially defined within user config
-- Maybe rename `TaggerWidget` and `SavedChoices`? Would need to alias for compat though, so maybe not
 - Video support in some way?
