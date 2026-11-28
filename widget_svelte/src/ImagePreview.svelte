@@ -10,6 +10,8 @@
 
   interface Props {
     url: string | null;
+    /** The mime type of `url`. Videos are shown with a player. */
+    mime?: string;
     loading?: boolean;
     error?: string | null;
     badge?: MarkStyle | null;
@@ -23,6 +25,7 @@
 
   let {
     url,
+    mime = "",
     loading = false,
     error = null,
     badge = null,
@@ -39,6 +42,9 @@
 ]}>
   {#if content}
     {@render content()}
+  {:else if url && mime.startsWith("video/")}
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video src={url} class="w-full h-full object-contain aspect-square" controls loop autoplay muted></video>
   {:else if url}
     <img src={url} alt="Preview" class="w-full h-full object-contain aspect-square"/>
   {:else if error}

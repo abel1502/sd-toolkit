@@ -13,9 +13,7 @@ from sd_toolkit.image import TaggedImage, img_origin, img_derived_from
 from sd_toolkit.metadata import MetadataField
 from sd_toolkit.storage import CBOR_CONVERTER, save, load
 from sd_toolkit.gallery_dl import BaseGalleryDLPost
-
-
-IMAGE_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(jpg|jpeg|png|gif|webp)$", re.IGNORECASE)
+from sd_toolkit.media import IMAGE_FILE_EXT, MEDIA_FILE_EXT, is_media_file
 
 
 def discover_files(
@@ -99,6 +97,8 @@ class Root:
 class RawRoot(Root):
     """
     Images with their tags in plain text files next to them (either `image.txt` or `image.png.txt`).
+    
+    Videos and ugoiras are loaded too (see `TaggedImage.media_kind`).
     """
     
     KIND: typing.ClassVar[str] = "raw"
@@ -113,7 +113,10 @@ class RawRoot(Root):
     def load(self) -> list[TaggedImage]:
         contents: list[TaggedImage] = []
         
-        for img_file in discover_files(self.path, ext_re=IMAGE_FILE_EXT, recurse=self.recurse):
+        for img_file in discover_files(self.path, ext_re=MEDIA_FILE_EXT, recurse=self.recurse):
+            if not is_media_file(img_file):
+                continue
+            
             tags_file_candidates: list[pathlib.Path | None] = [
                 img_file.with_suffix(".txt"),
                 img_file.with_name(img_file.name + ".txt"),
@@ -142,7 +145,7 @@ class RawRoot(Root):
         """
         
         for caption_file in discover_files(self.path, ext=".txt", recurse=self.recurse):
-            if len(caption_file.suffixes) >= 2 and IMAGE_FILE_EXT.fullmatch(caption_file.suffixes[-2]):
+            if len(caption_file.suffixes) >= 2 and MEDIA_FILE_EXT.fullmatch(caption_file.suffixes[-2]):
                 new_path = caption_file.with_suffix("").with_suffix(".txt")
                 if dry_run:
                     logger.info(f"Would rename {caption_file} to {new_path}")
@@ -166,6 +169,8 @@ def _convert_post_type(post_type: type[BaseGalleryDLPost] | str) -> str:
 class GalleryDLRoot(Root):
     """
     Images downloaded by gallery-dl, with the tags extracted from the post metadata files next to them.
+    
+    Videos and ugoiras are loaded too (see `TaggedImage.media_kind`).
     """
     
     KIND: typing.ClassVar[str] = "gallery_dl"
@@ -184,7 +189,10 @@ class GalleryDLRoot(Root):
         post_type = BaseGalleryDLPost.REGISTRY[self.post_type]
         contents: list[TaggedImage] = []
         
-        for img_file in discover_files(self.path, ext_re=IMAGE_FILE_EXT, recurse=self.recurse):
+        for img_file in discover_files(self.path, ext_re=MEDIA_FILE_EXT, recurse=self.recurse):
+            if not is_media_file(img_file):
+                continue
+            
             metadata_file = img_file.with_name(img_file.name + ".json")
             assert metadata_file.is_file()
             
@@ -281,7 +289,14 @@ class MutableRoot(Root):
         
         return result
     
-    def new_path(self, parent: TaggedImage, label: str, *, suffix: str | None = None, key: str | None = None) -> pathlib.Path:
+    def new_path(
+        self,
+        parent: TaggedImage | pathlib.Path,
+        label: str,
+        *,
+        suffix: str | None = None,
+        key: str | None = None,
+    ) -> pathlib.Path:
         """
         Picks a path for a new image. The name is based on the parent's name, with `label`
         and a random suffix appended.
@@ -290,17 +305,19 @@ class MutableRoot(Root):
             Note that such a path might already exist.
         """
         
+        parent_path = parent.path if isinstance(parent, TaggedImage) else parent
+        
         if suffix is None:
-            suffix = parent.path.suffix
+            suffix = parent_path.suffix
         
         self.path.mkdir(parents=True, exist_ok=True)
         
         if key is not None:
-            digest = hashlib.sha1(f"{parent.path}|{key}".encode()).hexdigest()[:8]
-            return self.path / f"{parent.path.stem}_{label}_{digest}{suffix}"
+            digest = hashlib.sha1(f"{parent_path}|{key}".encode()).hexdigest()[:8]
+            return self.path / f"{parent_path.stem}_{label}_{digest}{suffix}"
         
         while True:
-            path = self.path / f"{parent.path.stem}_{label}_{secrets.token_hex(3)}{suffix}"
+            path = self.path / f"{parent_path.stem}_{label}_{secrets.token_hex(3)}{suffix}"
             if not path.exists():
                 return path
     
@@ -323,6 +340,21 @@ class MutableRoot(Root):
             logger.debug(f"Recorded new image {image.path} (made from {image.parent()})")
         
         return self._mark_origin(image)
+    
+    def files(self) -> list[pathlib.Path]:
+        """
+        The files in the root's directory that may be new images: the ones in the provenance file, and any other
+        images, videos or ugoiras (e.g. left over from interrupted operations).
+        """
+        
+        if not self.path.is_dir():
+            return []
+        
+        provenance = self.provenance()
+        return sorted(
+            path for path in self.path.iterdir()
+            if path.is_file() and path != self.provenance_path and (path in provenance or is_media_file(path))
+        )
     
     def forget(self, path: pathlib.Path, *, delete_file: bool = True) -> None:
         """

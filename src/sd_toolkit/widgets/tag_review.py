@@ -268,7 +268,7 @@ class TagReviewWidget(ImageViewerWidget):
         dataset: typing.Sequence[TaggedImage],
         groups: TagGroupsLike,
         *,
-        saved_choices: pathlib.Path | str | None = None,
+        saved_choices: pathlib.Path | str | None,
         skip_reviewed: bool = True,
         save_unchanged: bool = True,
         auto_hotkeys: typing.Literal["top_level", "all", "none"] = "none",

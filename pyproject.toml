@@ -16,6 +16,7 @@ dependencies = [
   "anyquests>=1.0.1",
   "anywidget>=0.11.0",
   "attrs>=26.1.0",
+  "av>=19.0.2",
   "cachetools>=7.1.4",
   "cattrs[cbor2,orjson]>=26.1.0",
   "cbor2>=6.1.2",

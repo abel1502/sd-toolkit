@@ -5,6 +5,8 @@ export interface LoadedImage {
   /** Identifies the version of the file. See `image_key` on the Python side. */
   key: string;
   url: string;
+  /** E.g. `video/mp4` for videos. */
+  mime: string;
 }
 
 export type ImageRequest = { idx: number, thumbnail?: number } | { path: string, thumbnail?: number };
@@ -61,7 +63,7 @@ export class ImageLoader {
           // Buffers received from the kernel are never shared
           const url = URL.createObjectURL(new Blob([buffer as DataView<ArrayBuffer>], { type: mime }));
           entry.url = url;
-          return { key, url };
+          return { key, url, mime };
         }),
     };
 

@@ -18,9 +18,10 @@ from sd_toolkit.tags import Tags, TagsLike, Tag, TagLike
 from sd_toolkit.naming_strategy import NamingStrategy, DefaultNaming
 from sd_toolkit.storage import CBOR_CONVERTER, save, load
 from sd_toolkit.metadata import MetadataUpdate
-from sd_toolkit.image import TaggedImage, img_derived_from, img_crop_box
+from sd_toolkit.image import TaggedImage, img_derived_from, img_crop_box, img_frame_idx, img_resized
 from sd_toolkit.roots import Root, RawRoot, GalleryDLRoot, MutableRoot, img_gallery_dl_post
 from sd_toolkit.masks import Mask, MaskStore
+from sd_toolkit import media
 if typing.TYPE_CHECKING:
     from sd_toolkit.widgets.viewer import InfoFunc
     from sd_toolkit.diff import DatasetDiff
@@ -36,8 +37,12 @@ class Dataset(typing.Sequence[TaggedImage]):
     Some roots (see `MutableRoot`) can hold new images, made from the other images of the dataset
     (e.g. edited copies or crops). When a new image enters the dataset, it's placed right after the image
     it was made from (and its other new images). It doesn't inherit anything from it (neither the tags nor
-    the metadata): new images start untagged. The dataset is the source of truth for which new images
-    exist (loading a mutable root doesn't load any).
+    the metadata): new images start untagged (see `inherit_tags` and `inherit_masks` for adding the parents' ones).
+    The dataset is the source of truth for which new images exist (loading a mutable root doesn't load any).
+    
+    Besides regular images, a dataset can hold videos and ugoiras (see `TaggedImage.media_kind`). The methods
+    working with the pixels (e.g. masks, crops, resizing) only support regular images, extract the frames first
+    (see `extract_frame`).
     """
     
     roots: list[Root]
@@ -306,6 +311,11 @@ class Dataset(typing.Sequence[TaggedImage]):
         
         return image
     
+    @staticmethod
+    def _check_still(image: TaggedImage, action: str) -> None:
+        if image.media_kind != "image":
+            raise ValueError(f"Cannot {action} {image.path}, it's a {image.media_kind} (extract a frame first, see `extract_frame`)")
+    
     def crop(
         self,
         parent: TaggedImage,
@@ -320,6 +330,8 @@ class Dataset(typing.Sequence[TaggedImage]):
             Must lie within the image. Recorded in the `img_crop_box` metadata field.
         :param origin: The name of the root to store the crop in. See `mutable_root`.
         """
+        
+        self._check_still(parent, "crop")
         
         box = tuple(int(x) for x in box)
         left, top, right, bottom = box
@@ -338,6 +350,220 @@ class Dataset(typing.Sequence[TaggedImage]):
             origin=origin,
             metadata=[img_crop_box.set(box)],
         )
+    
+    def extract_frame(
+        self,
+        parent: TaggedImage,
+        idx: int,
+        *,
+        origin: str | None = None,
+    ) -> TaggedImage:
+        """
+        Saves a frame of an animated image, video or ugoira as a new (still) image (or reuses the existing one).
+        
+        :param idx: The index of the frame (see `TaggedImage.frame_count`). Recorded in the `img_frame_idx`
+            metadata field.
+        :param origin: The name of the root to store the frame in. See `mutable_root`.
+        """
+        
+        idx = int(idx)
+        
+        def _write(path: pathlib.Path) -> None:
+            media.read_frame(parent.path, idx).save(path)
+        
+        return self.add_new_image(
+            parent,
+            _write,
+            label="frame",
+            suffix=".png",
+            key=f"frame{idx}",
+            origin=origin,
+            metadata=[img_frame_idx.set(idx)],
+        )
+    
+    def extract_frames(
+        self,
+        parent: TaggedImage,
+        indices: typing.Iterable[int] | None = None,
+        *,
+        step: int = 1,
+        origin: str | None = None,
+    ) -> list[TaggedImage]:
+        """
+        Saves several frames at once, see `extract_frame`.
+        
+        :param indices: The frames to save. Defaults to every `step`-th frame.
+        """
+        
+        if indices is None:
+            indices = range(0, parent.frame_count(), step)
+        
+        return [self.extract_frame(parent, idx, origin=origin) for idx in indices]
+    
+    def resize(
+        self,
+        parent: TaggedImage,
+        size: tuple[int, int],
+        *,
+        resample: Image.Resampling = Image.Resampling.LANCZOS,
+        origin: str | None = None,
+    ) -> TaggedImage:
+        """
+        Creates a resized copy of `parent` (or reuses the existing one with the same size). The copy is marked
+        with the `img_resized` metadata field, so that masks can be mapped onto it (see `inherit_masks`).
+        
+        :param size: The new `(width, height)`.
+        :param origin: The name of the root to store the copy in. See `mutable_root`.
+        """
+        
+        self._check_still(parent, "resize")
+        
+        size = (int(size[0]), int(size[1]))
+        
+        def _write(path: pathlib.Path) -> None:
+            with Image.open(parent.path) as opened:
+                if getattr(opened, "n_frames", 1) > 1:
+                    raise ValueError(f"Cannot resize the animated image {parent.path} (extract a frame first, see `extract_frame`)")
+                # Note: the default quality of the lossy formats is too low for training data
+                opened.resize(size, resample).save(path, quality=95)
+        
+        return self.add_new_image(
+            parent,
+            _write,
+            label="resized",
+            key=f"resize{size}",
+            origin=origin,
+            metadata=[img_resized.set(True)],
+        )
+    
+    def downscale_all(
+        self,
+        *,
+        max_side: int | None = None,
+        max_pixels: int | None = None,
+        replace: bool = True,
+        inherit: bool = True,
+        resample: Image.Resampling = Image.Resampling.LANCZOS,
+        origin: str | None = None,
+    ) -> list[TaggedImage]:
+        """
+        Makes downscaled copies (see `resize`) of the images exceeding the limits, keeping the aspect ratio.
+        Animated images, videos and ugoiras are skipped.
+        
+        :param max_side: The maximum width and height.
+        :param max_pixels: The maximum width × height.
+        :param replace: Whether to remove the original images from the dataset (as with `filter`). They're kept in
+            the copies' chains (`img_derived_from`).
+        :param inherit: Whether to copy the originals' tags and masks to the copies (see `inherit_tags` and
+            `inherit_masks`). Without it, the copies start untagged, like all new images.
+        :returns: The copies.
+        """
+        
+        if max_side is None and max_pixels is None:
+            raise TypeError("Specify `max_side` and/or `max_pixels`")
+        
+        result: list[TaggedImage] = []
+        replaced: set[pathlib.Path] = set()
+        
+        for image in list(self.contents):
+            if image.is_animated():
+                continue
+            
+            width, height = image.size()
+            scale = 1.0
+            if max_side is not None:
+                scale = min(scale, max_side / max(width, height))
+            if max_pixels is not None:
+                scale = min(scale, math.sqrt(max_pixels / (width * height)))
+            if scale >= 1:
+                continue
+            
+            resized = self.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))), resample=resample, origin=origin)
+            if inherit:
+                resized.inherit_tags(self, image)
+                self.inherit_masks_of(resized, image)
+            
+            result.append(resized)
+            replaced.add(image.path)
+        
+        if replace:
+            self.filter(lambda image: image.path not in replaced)
+        
+        logger.info(f"Downscaled {len(result)} images")
+        
+        return result
+    
+    def prune_new_images(
+        self,
+        *checkpoints: pathlib.Path | str,
+        saved_crops: typing.Iterable[pathlib.Path | str] = (),
+        saved_edits: typing.Iterable[pathlib.Path | str] = (),
+        saved_frames: typing.Iterable[pathlib.Path | str] = (),
+        wildcard: bool = True,
+        dry_run: bool = False,
+    ) -> list[pathlib.Path]:
+        """
+        Deletes the files in the dataset's mutable roots that aren't used by this dataset, the given checkpoints,
+        or the saved states of the given new-image widgets (see `NewImagesWidget`), and removes them from the
+        provenance files. The images that the used ones were made from are kept too.
+        
+        Make sure to list all the checkpoints and saved states that use the roots (e.g. of other notebooks sharing
+        them), the images used only by the others are deleted otherwise.
+        
+        :param checkpoints: The paths of the dataset checkpoints. With `wildcard`, can be glob patterns
+            (e.g. `"checkpoints/*.bin"`).
+        :param saved_crops: The paths of the `SavedCrops` files (also glob patterns, with `wildcard`).
+        :param saved_edits: The paths of the `SavedEdits` files.
+        :param saved_frames: The paths of the `SavedFrames` files.
+        :param wildcard: Whether to expand the glob patterns in the paths. A pattern matching nothing is an error.
+        :param dry_run: Only log the files that would be deleted.
+        :returns: The deleted files (or the ones that would be deleted).
+        """
+        
+        from sd_toolkit.widgets.crop import SavedCrops
+        from sd_toolkit.widgets.image_edit import SavedEdits
+        from sd_toolkit.widgets.frames import SavedFrames
+        
+        roots = [root for root in self.roots if isinstance(root, MutableRoot)]
+        if not roots:
+            raise ValueError(f"{self!r} has no mutable root (see `MutableRoot`)")
+        
+        used_images = list(self.contents)
+        for path in _expand_paths(checkpoints, wildcard=wildcard):
+            used_images.extend(self._read_checkpoint(path).contents)
+        
+        used = {path for image in used_images for path in (image.path, *image.derived_from)}
+        
+        for path in _expand_paths(saved_edits, wildcard=wildcard):
+            used.update(SavedEdits.load_or_create(path).all_edits())
+        
+        # Crops and frames are recorded by their parameters, their paths are deterministic (see `MutableRoot.new_path`)
+        keyed: list[tuple[pathlib.Path, str, str, str | None]] = []
+        for path in _expand_paths(saved_crops, wildcard=wildcard):
+            saved = SavedCrops.load_or_create(path)
+            keyed.extend((parent, "crop", f"crop{box}", None) for parent in saved.parents() for box in saved.boxes_of(parent))
+        for path in _expand_paths(saved_frames, wildcard=wildcard):
+            saved = SavedFrames.load_or_create(path)
+            keyed.extend((parent, "frame", f"frame{idx}", ".png") for parent in saved.parents() for idx in saved.frames_of(parent))
+        for root in roots:
+            used.update(root.new_path(parent, label, key=key, suffix=suffix) for parent, label, key, suffix in keyed)
+        
+        unused: list[pathlib.Path] = []
+        for root in roots:
+            for file in root.files():
+                if file in used:
+                    continue
+                
+                unused.append(file)
+                if dry_run:
+                    logger.info(f"Would delete the unused new image {file}")
+                else:
+                    logger.debug(f"Deleting the unused new image {file}")
+                    root.forget(file)
+        
+        logger.info(f"{"Would delete" if dry_run else "Deleted"} {len(unused)} unused new images")
+        
+        return unused
     
     def remove_new_image(self, image: TaggedImage, *, delete_file: bool = True) -> None:
         """
@@ -396,9 +622,10 @@ class Dataset(typing.Sequence[TaggedImage]):
         if self.mask_store is None:
             raise ValueError(f"{self!r} has no mask store, specify `masks` when creating it")
         
-        with Image.open(image.path) as opened:
-            if mask.size != opened.size:
-                raise ValueError(f"Mask size {mask.size} doesn't match the image size {opened.size}")
+        self._check_still(image, "add masks to")
+        
+        if mask.size != (size := image.size()):
+            raise ValueError(f"Mask size {mask.size} doesn't match the image size {size}")
         
         base = self._base() if self._base is not None else None
         if base is not None:
@@ -424,6 +651,113 @@ class Dataset(typing.Sequence[TaggedImage]):
             self.masks[path] = image_masks
         else:
             self.masks.pop(path, None)
+    
+    def inherit_tags(
+        self,
+        parent: int | typing.Literal["all"] = 0,
+        *,
+        confidence: float | None = None,
+        origin: str | None = None,
+        where: typing.Callable[[TaggedImage], bool] | None = None,
+    ) -> typing.Self:
+        """
+        `TaggedImage.inherit_tags` for all the new images of the dataset (the ones whose parent is missing from
+        the dataset are skipped). The images closer to the originals go first, so that the inherited tags pass
+        down the chains.
+        
+        :param where: If specified, only the images it returns `True` for inherit the tags.
+        """
+        
+        for image in self._new_images_in_order(where):
+            try:
+                image.inherit_tags(self, parent, confidence=confidence, origin=origin)
+            except ValueError as e:
+                logger.debug(f"Not inheriting the tags of {image.path}: {e}")
+        
+        return self
+    
+    def inherit_masks_of(
+        self,
+        image: TaggedImage,
+        parent: int | TaggedImage | typing.Literal["all"] = 0,
+        *,
+        select: typing.Callable[[Mask], bool] | None = None,
+    ) -> list[Mask]:
+        """
+        Copies the masks of an image `image` was made from (chosen as in `TaggedImage.inherit_tags`) onto it.
+        The masks are mapped through the chain: cropped for crops, scaled for resized copies (see `resize`),
+        and kept as-is for same-size edits and frames. Edits of a different size are an error. The images
+        between the parent and `image` must be in the dataset. Masks `image` has already are skipped.
+        
+        :param select: If specified, only the masks it returns `True` for are copied.
+        :returns: The added masks.
+        """
+        
+        added: list[Mask] = []
+        
+        for source in image._resolve_parents(self, parent):
+            for mask in self.masks_of(source):
+                if select is not None and not select(mask):
+                    continue
+                
+                mapped = self._map_mask(mask, source, image)
+                if mapped in self.masks_of(image):
+                    continue
+                
+                added.append(self.add_mask(image, mapped))
+        
+        return added
+    
+    def inherit_masks(
+        self,
+        parent: int | typing.Literal["all"] = 0,
+        *,
+        select: typing.Callable[[Mask], bool] | None = None,
+        where: typing.Callable[[TaggedImage], bool] | None = None,
+    ) -> typing.Self:
+        """
+        `inherit_masks_of` for all the new images of the dataset. The images whose masks can't be mapped (or whose
+        parent is missing from the dataset) are skipped. The images closer to the originals go first, so that
+        the inherited masks pass down the chains.
+        
+        :param where: If specified, only the images it returns `True` for inherit the masks.
+        """
+        
+        for image in self._new_images_in_order(where):
+            if image.media_kind != "image":
+                continue
+            
+            try:
+                self.inherit_masks_of(image, parent, select=select)
+            except ValueError as e:
+                logger.warning(f"Not inheriting the masks of {image.path}: {e}")
+        
+        return self
+    
+    def _new_images_in_order(self, where: typing.Callable[[TaggedImage], bool] | None) -> list[TaggedImage]:
+        return sorted(
+            (image for image in self.contents if image.derived_from and (where is None or where(image))),
+            key=lambda image: len(image.derived_from),
+        )
+    
+    def _map_mask(self, mask: Mask, source: TaggedImage, image: TaggedImage) -> Mask:
+        chain = (*image.derived_from, image.path)
+        current = mask.image
+        
+        for path in chain[chain.index(source.path) + 1:]:
+            step = image if path == image.path else self._find(path)
+            if step is None:
+                raise ValueError(f"Cannot map the masks of {source.path} onto {image.path}: {path} isn't in the dataset")
+            
+            size = step.size()
+            if (box := img_crop_box.of(step)) is not None:
+                current = current.crop(box)
+            elif img_resized.of(step):
+                current = current.resize(size, Image.Resampling.BILINEAR)
+            elif current.size != size:
+                raise ValueError(f"Cannot map the masks of {source.path} onto {image.path}: {path} is an edit of a different size")
+        
+        return Mask(current, tags=mask.tags)
     
     def prune_masks(
         self,
@@ -514,9 +848,45 @@ class Dataset(typing.Sequence[TaggedImage]):
         overwrite: bool = False,
         then_zip: bool = False,
         dry_run: bool = False,
+        masks: typing.Callable[[Mask], bool] | TagsLike | None = None,
+        masks_dest: pathlib.Path | str | None = None,
+        missing_masks: typing.Literal["full", "skip", "error"] = "skip",
     ) -> None:
+        """
+        Writes the images with their tags in plain text files next to them (as most trainers expect).
+        
+        :param naming_strategy: Determines the paths of the written images.
+        :param use_links: Whether to hard-link the images instead of copying them.
+        :param overwrite: Whether to clear `dest` (and `masks_dest`) if it's not empty.
+        :param then_zip: Whether to also zip the result (next to `dest`).
+        :param dry_run: Only log what would be done.
+        :param masks: If specified, the masks are written too: the masks of each image it returns `True` for (or
+            that have all of these tags) are combined into one (see `Mask.union`), and written as a PNG with the same
+            relative path as the image (as AI-toolkit's `mask_path` expects, see also its `mask_min_value`).
+        :param masks_dest: The directory to write the masks to. Defaults to `dest` with a `_masks` suffix.
+        :param missing_masks: What to do with the images that have no matching masks: write a full (white) mask,
+            write nothing, or raise an error. Videos and ugoiras never get masks.
+        """
+        
         if isinstance(dest, str):
             dest = pathlib.Path(dest)
+        
+        select_masks: typing.Callable[[Mask], bool] | None
+        if masks is None or callable(masks):
+            select_masks = masks
+        else:
+            select_masks = lambda mask, expected=Tags.cast(masks): mask.tags.has_all(expected)
+        
+        if select_masks is not None:
+            masks_dest = pathlib.Path(masks_dest) if masks_dest is not None else dest.with_name(dest.name + "_masks")
+            if masks_dest.is_dir() and len(list(masks_dest.iterdir())) > 0:
+                if not overwrite:
+                    raise FileExistsError(f"{masks_dest} is not empty and overwrite is not specified")
+                if dry_run:
+                    logger.warning(f"Would clear {masks_dest}")
+                else:
+                    logger.warning(f"Clearing {masks_dest}")
+                    shutil.rmtree(masks_dest)
         
         if dest.is_dir() and len(list(dest.iterdir())) > 0:
             if not overwrite:
@@ -536,6 +906,10 @@ class Dataset(typing.Sequence[TaggedImage]):
             
             assert not dest_img_path.exists()
             assert not dest_tags_path.exists()
+            
+            if select_masks is not None:
+                assert masks_dest is not None
+                self._write_mask(img, masks_dest / dest_img_path.relative_to(dest).with_suffix(".png"), select_masks, missing_masks, dry_run=dry_run)
             
             if dry_run:
                 if use_links:
@@ -573,6 +947,40 @@ class Dataset(typing.Sequence[TaggedImage]):
             else:
                 logger.debug(f"Zipping {dest} to {dest_zip}")
                 shutil.make_archive(dest_zip, "zip", dest)
+    
+    def _write_mask(
+        self,
+        img: TaggedImage,
+        path: pathlib.Path,
+        select: typing.Callable[[Mask], bool],
+        missing: typing.Literal["full", "skip", "error"],
+        *,
+        dry_run: bool,
+    ) -> None:
+        if img.media_kind != "image":
+            return
+        
+        selected = [mask for mask in self.masks_of(img) if select(mask)]
+        if not selected:
+            match missing:
+                case "skip":
+                    return
+                case "error":
+                    raise ValueError(f"{img.path} has no matching masks")
+                case "full":
+                    pass
+        
+        if dry_run:
+            logger.info(f"Would write a mask for {img.path} (combined from {len(selected)}) to {path}")
+            return
+        
+        combined = Mask.empty(img.size()) if selected else Mask.full(img.size())
+        for mask in selected:
+            combined.union(mask)
+        
+        logger.debug(f"Writing a mask for {img.path} (combined from {len(selected)}) to {path}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        combined.image.save(path)
     
     def _rel_path(self, path: pathlib.Path) -> pathlib.Path:
         matches = [root.path for root in self.roots if path.is_relative_to(root.path)]

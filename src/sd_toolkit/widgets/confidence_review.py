@@ -168,7 +168,7 @@ class ConfidenceReviewWidget(ImageViewerWidget):
         self,
         dataset: typing.Sequence[TaggedImage],
         *,
-        saved_review: pathlib.Path | str | None = None,
+        saved_review: pathlib.Path | str | None,
         match_origin: str | re.Pattern | typing.Callable[[Tag], bool] | None = None,
         show_reviewed: bool = False,
         skip_reviewed: bool = True,

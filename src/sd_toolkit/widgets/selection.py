@@ -102,7 +102,7 @@ class SelectionWidget(ImageViewerWidget):
         self,
         dataset: typing.Sequence[TaggedImage],
         *,
-        saved_selection: pathlib.Path | str | None = None,
+        saved_selection: pathlib.Path | str | None,
         default: bool = True,
         skip_reviewed: bool = True,
         auto_advance: bool = True,

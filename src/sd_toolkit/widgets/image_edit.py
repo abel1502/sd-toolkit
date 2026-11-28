@@ -31,6 +31,9 @@ class SavedEdits:
     def save(self, path: pathlib.Path | str) -> None:
         save(self, path, overwrite=True)
     
+    def all_edits(self) -> list[pathlib.Path]:
+        return [edit for edits in self._edits.values() for edit in edits]
+    
     def edits_of(self, image: TaggedImage | pathlib.Path) -> list[pathlib.Path]:
         path = image.path if isinstance(image, TaggedImage) else image
         return list(self._edits.get(path, ()))
@@ -209,6 +212,11 @@ class ImageEditWidget(NewImagesWidget):
     @messages.register_handler
     def _do_refresh(self, msg: RefreshMessage) -> None:
         self.refresh()
+    
+    @typing.override
+    def _include(self, image: TaggedImage) -> bool:
+        # Videos and ugoiras can't be edited here (extract the frames first, see `FrameExtractWidget`)
+        return image.media_kind == "image"
     
     @typing.override
     def _prepare_images(self, images: list[TaggedImage]) -> None:

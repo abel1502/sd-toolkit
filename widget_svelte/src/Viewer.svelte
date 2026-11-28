@@ -37,6 +37,8 @@
     showInfo?: boolean;
     /** Classes for the main area (the image and the side panel), e.g. to change its height. */
     areaClass?: string;
+    /** Whether to load the image file itself. If `false`, `imageContent` must show something else instead. */
+    loadImage?: boolean;
   };
 
   let {
@@ -52,6 +54,7 @@
     beforeNavigate,
     showInfo = $bindable(false),
     areaClass = "h-144",
+    loadImage = true,
   }: Props = $props();
 
   // The model mustn't ever change, so we get rid of reactivity here.
@@ -72,6 +75,7 @@
   let badge = $derived(markStyles.value[imageMarks.value[imageIdx.value] ?? 0] ?? null);
 
   let imageUrl: string | null = $state(null);
+  let imageMime: string = $state("");
   let loadedKey: string = $state("");
   let loading: boolean = $state(false);
   let error: string | null = $state(null);
@@ -81,11 +85,11 @@
     const key = imageKey.value;
     const count = imageCount.value;
 
-    if (!key) {
+    if (!key || !loadImage) {
       imageUrl = null;
       loadedKey = "";
       loading = false;
-      error = imagePath.value ? `Cannot find ${imagePath.value}` : null;
+      error = !key && imagePath.value ? `Cannot find ${imagePath.value}` : null;
       return;
     }
 
@@ -96,6 +100,7 @@
       (result) => {
         if (cancelled) return;
         imageUrl = result.url;
+        imageMime = result.mime;
         loadedKey = result.key;
         loading = false;
         error = null;
@@ -194,12 +199,13 @@
       <ImagePreview
         class="h-full max-h-[70vw] shrink-0"
         url={imageUrl}
+        mime={imageMime}
         {loading}
         {error}
         {badge}
         buttons={allButtons}
         notice={notifier.current}
-        content={imageContent && (imageUrl || loading) ? imageContentSnippet : undefined}
+        content={imageContent && (!loadImage || imageUrl || loading) ? imageContentSnippet : undefined}
       />
 
       <!-- Padded, so that the outlines (rings) of the elements at the edges aren't clipped -->

@@ -12,7 +12,8 @@ from PIL import Image
 
 from sd_toolkit.tags import Tag, Tags, tag_category, tag_origin, tag_confidence, tag_is_trigger
 from sd_toolkit.dataset import TaggedImage
-from sd_toolkit.image import img_crop_box
+from sd_toolkit.image import img_crop_box, img_frame_idx
+from sd_toolkit import media
 from sd_toolkit.widgets.base import Messages, Buffers, command, use_cattrs, BaseWidget
 
 
@@ -123,17 +124,29 @@ def image_key(path: pathlib.Path) -> str:
 def _read_image(path: pathlib.Path, key: str, thumbnail: int | None) -> tuple[str, bytes]:
     # Note: `key` is only here to invalidate the cache when the file changes.
     
+    kind = media.media_kind(path)
+    
     if thumbnail is None:
+        if kind == "ugoira":
+            # Browsers can't show ugoiras, so they're converted to animated images
+            return "image/webp", media.ugoira_to_webp(path)
+        
         mime_type = mimetypes.guess_file_type(path)[0]
-        if mime_type is None or not mime_type.startswith("image/"):
-            raise ValueError(f"{path}: {mime_type!r} is not a known image mime type")
+        expected = "video/" if kind == "video" else "image/"
+        if mime_type is None or not mime_type.startswith(expected):
+            raise ValueError(f"{path}: {mime_type!r} is not a known {kind} mime type")
         
         return mime_type, path.read_bytes()
     
-    with Image.open(path) as opened:
-        opened.thumbnail((thumbnail, thumbnail))
-        has_alpha = opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info
-        image = opened.convert("RGBA" if has_alpha else "RGB")
+    if kind == "image":
+        with Image.open(path) as opened:
+            opened.thumbnail((thumbnail, thumbnail))
+            has_alpha = opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info
+            image = opened.convert("RGBA" if has_alpha else "RGB")
+    else:
+        image = media.read_frame(path, 0)
+        image.thumbnail((thumbnail, thumbnail))
+        has_alpha = image.mode == "RGBA"
     
     result = io.BytesIO()
     if has_alpha:
@@ -334,16 +347,22 @@ class ImageViewerWidget(BaseWidget):
         result: list[InfoItem] = [InfoItem("Path", str(image.path))]
         
         try:
-            with Image.open(image.path) as opened:
-                result.append(InfoItem("Size", f"{opened.width}×{opened.height}"))
+            width, height = image.size()
+            result.append(InfoItem("Size", f"{width}×{height}"))
+            if image.is_animated():
+                times = media.frame_times(image.path)
+                result.append(InfoItem("Kind", image.media_kind))
+                result.append(InfoItem("Frames", f"{len(times)} ({times[-1]:.2f} s)" if times else "0"))
             result.append(InfoItem("File size", f"{image.path.stat().st_size / 2**10:,.1f} KiB"))
-        except OSError as e:
-            result.append(InfoItem("Error", str(e)))
+        except Exception as e:
+            result.append(InfoItem("Error", f"{type(e).__name__}: {e}"))
         
         if (parent := image.parent()) is not None:
             result.append(InfoItem("Made from", str(parent)))
             if (box := img_crop_box.of(image)) is not None:
                 result.append(InfoItem("Crop box", f"{box} ({box[2] - box[0]}×{box[3] - box[1]})"))
+            if (frame := img_frame_idx.of(image)) is not None:
+                result.append(InfoItem("Frame", str(frame)))
         
         if isinstance(self._info, typing.Mapping):
             for key, func in self._info.items():

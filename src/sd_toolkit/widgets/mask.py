@@ -108,7 +108,7 @@ class MaskWidget(ImageViewerWidget):
         *,
         mask_tags: TagsLike | None = None,
         select: typing.Callable[[Mask], bool] | None = None,
-        saved_masks: pathlib.Path | str | None = None,
+        saved_masks: pathlib.Path | str | None,
         overwrite_saved_tags: bool = False,
         show_new_images: bool = True,
         info: InfoFunc | None = None,
@@ -330,6 +330,11 @@ class MaskWidget(ImageViewerWidget):
                     mask.set_image(self._mask_store.get(digest))
             except Exception:
                 logger.exception(f"Failed to restore the saved mask of {image.path}")
+    
+    @typing.override
+    def _include(self, image: TaggedImage) -> bool:
+        # Videos and ugoiras can't have masks (extract the frames first, see `FrameExtractWidget`)
+        return image.media_kind == "image"
     
     @typing.override
     def _on_show(self, image: TaggedImage | None) -> None:

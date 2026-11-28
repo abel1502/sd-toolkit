@@ -246,7 +246,7 @@ class TagEditorWidget(ImageViewerWidget):
         self,
         dataset: typing.Sequence[TaggedImage],
         *,
-        saved_edits: pathlib.Path | str | None = None,
+        saved_edits: pathlib.Path | str | None,
         on_mismatch: OnMismatch = "skip",
         actions: typing.Iterable[QuickAction] | typing.Mapping[str, typing.Callable[[TaggedImage], None]] = (),
         make_tag: typing.Callable[[Tag], Tag] | None = None,

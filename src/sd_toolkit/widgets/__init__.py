@@ -8,6 +8,7 @@ from .mask import MaskWidget
 from .new_images import NewImagesWidget
 from .image_edit import SavedEdits, ImageEditWidget
 from .crop import CropSize, CropWidget
+from .frames import SavedFrames, FrameExtractWidget
 
 __all__ = [
     "ImageViewerWidget",
@@ -27,4 +28,6 @@ __all__ = [
     "ImageEditWidget",
     "CropSize",
     "CropWidget",
+    "SavedFrames",
+    "FrameExtractWidget",
 ]

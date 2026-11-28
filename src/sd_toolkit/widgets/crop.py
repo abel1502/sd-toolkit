@@ -6,7 +6,6 @@ import ipywidgets
 import traitlets
 from attrs import define, field
 from loguru import logger
-from PIL import Image
 
 from sd_toolkit.dataset import Dataset, TaggedImage
 from sd_toolkit.image import img_crop_box
@@ -89,6 +88,9 @@ class SavedCrops:
     
     def save(self, path: pathlib.Path | str) -> None:
         save(self, path, overwrite=True)
+    
+    def parents(self) -> list[pathlib.Path]:
+        return list(self._boxes)
     
     def boxes_of(self, image: TaggedImage | pathlib.Path) -> list[CropBox]:
         path = image.path if isinstance(image, TaggedImage) else image
@@ -286,6 +288,11 @@ class CropWidget(NewImagesWidget):
         self.refresh()
     
     @typing.override
+    def _include(self, image: TaggedImage) -> bool:
+        # Videos and ugoiras can't be edited here (extract the frames first, see `FrameExtractWidget`)
+        return image.media_kind == "image"
+    
+    @typing.override
     def _prepare_images(self, images: list[TaggedImage]) -> None:
         dataset = self._source
         
@@ -304,8 +311,7 @@ class CropWidget(NewImagesWidget):
             return
         
         try:
-            with Image.open(image.path) as opened:
-                self.image_size = list(opened.size)
+            self.image_size = list(image.size())
         except OSError:
             self.image_size = [0, 0]
         

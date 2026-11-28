@@ -1,0 +1,307 @@
+"""
+Reading the files of a dataset regardless of their kind: still images, animated images (GIF, WebP),
+videos and ugoiras (zips of numbered frames, as downloaded from pixiv).
+"""
+
+import typing
+import pathlib
+import re
+import io
+import json
+import zipfile
+import functools
+import fractions
+
+import av
+from loguru import logger
+from PIL import Image
+
+
+IMAGE_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(jpg|jpeg|png|gif|webp)$", re.IGNORECASE)
+VIDEO_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.(mp4|m4v|webm|mkv|mov)$", re.IGNORECASE)
+UGOIRA_FILE_EXT: typing.Final[re.Pattern] = re.compile(r"\.zip$", re.IGNORECASE)
+MEDIA_FILE_EXT: typing.Final[re.Pattern] = re.compile(
+    rf"(?:{IMAGE_FILE_EXT.pattern})|(?:{VIDEO_FILE_EXT.pattern})|(?:{UGOIRA_FILE_EXT.pattern})",
+    re.IGNORECASE,
+)
+"""
+The extensions of the files a dataset can hold. Note that not every zip is an ugoira (see `is_ugoira`).
+"""
+
+_UGOIRA_FRAME_NAME: typing.Final[re.Pattern] = re.compile(r"\d+\.(jpg|jpeg|png|gif|webp)", re.IGNORECASE)
+_UGOIRA_EXTRA_NAMES: typing.Final[frozenset[str]] = frozenset({"animation.json"})
+
+UGOIRA_DEFAULT_DELAY: typing.Final[int] = 100
+"""
+The frame delay (in milliseconds) used when an ugoira's delays are unknown.
+"""
+
+type MediaKind = typing.Literal["image", "video", "ugoira"]
+
+
+def _version(path: pathlib.Path) -> int:
+    return path.stat().st_mtime_ns
+
+
+def is_video(path: pathlib.Path) -> bool:
+    return VIDEO_FILE_EXT.search(path.name) is not None
+
+
+def is_ugoira(path: pathlib.Path) -> bool:
+    """
+    Whether the file is a zip holding only numbered image files (plus, optionally, an `animation.json`
+    with the frame delays).
+    """
+    
+    if UGOIRA_FILE_EXT.search(path.name) is None or not path.is_file():
+        return False
+    return bool(_ugoira_frame_names(path, _version(path)))
+
+
+def media_kind(path: pathlib.Path) -> MediaKind:
+    if is_video(path):
+        return "video"
+    if is_ugoira(path):
+        return "ugoira"
+    return "image"
+
+
+def is_media_file(path: pathlib.Path) -> bool:
+    """
+    Whether the file is something a dataset can hold (see `MEDIA_FILE_EXT`).
+    """
+    
+    if IMAGE_FILE_EXT.search(path.name) is not None or is_video(path):
+        return True
+    return is_ugoira(path)
+
+
+# Ugoira
+
+@functools.lru_cache(maxsize=4096)
+def _ugoira_frame_names(path: pathlib.Path, version: int) -> tuple[str, ...]:
+    # Note: `version` is only here to invalidate the cache when the file changes. Empty for non-ugoira zips.
+    
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = [info.filename for info in archive.infolist() if not info.is_dir()]
+    except zipfile.BadZipFile:
+        return ()
+    
+    frames = [name for name in names if _UGOIRA_FRAME_NAME.fullmatch(name)]
+    if not frames or len(frames) + sum(name in _UGOIRA_EXTRA_NAMES for name in names) != len(names):
+        return ()
+    
+    return tuple(sorted(frames, key=lambda name: int(name.split(".")[0])))
+
+
+def _read_frame_delays(data: typing.Any) -> dict[str, int]:
+    frames = data.get("frames") if isinstance(data, dict) else None
+    if not isinstance(frames, list):
+        return {}
+    return {
+        frame["file"]: int(frame["delay"])
+        for frame in frames
+        if isinstance(frame, dict) and "file" in frame and "delay" in frame
+    }
+
+
+def ugoira_delays(path: pathlib.Path) -> list[int]:
+    """
+    The delays of the ugoira's frames, in milliseconds. Taken from the `animation.json` inside the zip, or from the
+    `frames` of the gallery-dl metadata file next to it (`name.zip.json`), whichever exists.
+    Unknown delays are `UGOIRA_DEFAULT_DELAY`.
+    """
+    
+    names = _ugoira_frame_names(path, _version(path))
+    delays: dict[str, int] = {}
+    
+    with zipfile.ZipFile(path) as archive:
+        if "animation.json" in archive.namelist():
+            delays = _read_frame_delays(json.loads(archive.read("animation.json")))
+    
+    metadata_file = path.with_name(path.name + ".json")
+    if not delays and metadata_file.is_file():
+        try:
+            delays = _read_frame_delays(json.loads(metadata_file.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            logger.opt(exception=True).debug(f"Failed to read the frame delays from {metadata_file}")
+    
+    return [delays.get(name, UGOIRA_DEFAULT_DELAY) for name in names]
+
+
+def _read_ugoira_frame(path: pathlib.Path, idx: int) -> Image.Image:
+    names = _ugoira_frame_names(path, _version(path))
+    with zipfile.ZipFile(path) as archive:
+        with Image.open(io.BytesIO(archive.read(names[idx]))) as opened:
+            opened.load()
+            return opened.copy()
+
+
+def ugoira_to_webp(path: pathlib.Path, *, quality: int = 80) -> bytes:
+    """
+    Converts an ugoira to an animated WebP (e.g. for displaying it).
+    """
+    
+    frames = [_read_ugoira_frame(path, idx) for idx in range(frame_count(path))]
+    result = io.BytesIO()
+    frames[0].save(
+        result,
+        "WEBP",
+        save_all=True,
+        append_images=frames[1:],
+        duration=ugoira_delays(path),
+        loop=0,
+        quality=quality,
+        method=0,
+    )
+    return result.getvalue()
+
+
+# Video
+
+@functools.lru_cache(maxsize=1024)
+def _video_frame_pts(path: pathlib.Path, version: int) -> tuple[tuple[int, ...], fractions.Fraction]:
+    # Note: `version` is only here to invalidate the cache when the file changes.
+    # The timestamps come from demuxing (without decoding), so this is relatively cheap.
+    
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        pts = sorted(packet.pts for packet in container.demux(stream) if packet.pts is not None)
+        time_base = stream.time_base
+        assert time_base is not None
+    
+    return tuple(pts), time_base
+
+
+def _read_video_frame(path: pathlib.Path, idx: int) -> Image.Image:
+    pts, _ = _video_frame_pts(path, _version(path))
+    target = pts[idx]
+    
+    with av.open(str(path)) as container:
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        container.seek(target, stream=stream, backward=True, any_frame=False)
+        
+        last = None
+        for frame in container.decode(stream):
+            if frame.pts is None:
+                continue
+            if frame.pts > target and last is not None:
+                break
+            last = frame
+            if frame.pts == target:
+                break
+        
+        if last is None:
+            raise ValueError(f"Failed to decode frame {idx} of {path}")
+        return last.to_image()
+
+
+# General
+
+def frame_count(path: pathlib.Path) -> int:
+    """
+    The number of frames in the file (1 for still images).
+    """
+    
+    match media_kind(path):
+        case "video":
+            return len(_video_frame_pts(path, _version(path))[0])
+        case "ugoira":
+            return len(_ugoira_frame_names(path, _version(path)))
+        case "image":
+            with Image.open(path) as opened:
+                return getattr(opened, "n_frames", 1)
+
+
+def frame_times(path: pathlib.Path) -> list[float]:
+    """
+    The times (in seconds, from the start) at which each frame of the file is shown.
+    """
+    
+    match media_kind(path):
+        case "video":
+            pts, time_base = _video_frame_pts(path, _version(path))
+            return [float((value - pts[0]) * time_base) for value in pts]
+        case "ugoira":
+            delays = ugoira_delays(path)
+        case "image":
+            delays = []
+            with Image.open(path) as opened:
+                for idx in range(getattr(opened, "n_frames", 1)):
+                    opened.seek(idx)
+                    delays.append(opened.info.get("duration", 0))
+    
+    times: list[float] = []
+    total = 0
+    for delay in delays:
+        times.append(total / 1000)
+        total += delay
+    return times
+
+
+def read_frame(path: pathlib.Path, idx: int = 0) -> Image.Image:
+    """
+    Reads one frame of the file (for still images, only `0` is valid).
+    """
+    
+    count = frame_count(path)
+    if not 0 <= idx < count:
+        raise IndexError(f"Frame {idx} is out of range for {path} ({count} frames)")
+    
+    match media_kind(path):
+        case "video":
+            return _read_video_frame(path, idx)
+        case "ugoira":
+            return _read_ugoira_frame(path, idx)
+        case "image":
+            with Image.open(path) as opened:
+                opened.seek(idx)
+                return opened.convert("RGBA" if opened.mode in ("RGBA", "LA", "PA") or "transparency" in opened.info else "RGB")
+
+
+def media_size(path: pathlib.Path) -> tuple[int, int]:
+    """
+    The `(width, height)` of the file's frames.
+    """
+    
+    match media_kind(path):
+        case "video":
+            with av.open(str(path)) as container:
+                stream = container.streams.video[0]
+                return stream.codec_context.width, stream.codec_context.height
+        case "ugoira":
+            return _read_ugoira_frame(path, 0).size
+        case "image":
+            with Image.open(path) as opened:
+                return opened.size
+
+
+def is_animated(path: pathlib.Path) -> bool:
+    """
+    Whether the file has multiple frames (videos and ugoiras always count as animated).
+    """
+    
+    return media_kind(path) != "image" or frame_count(path) > 1
+
+
+__all__ = [
+    "IMAGE_FILE_EXT",
+    "VIDEO_FILE_EXT",
+    "UGOIRA_FILE_EXT",
+    "MEDIA_FILE_EXT",
+    "UGOIRA_DEFAULT_DELAY",
+    "MediaKind",
+    "is_video",
+    "is_ugoira",
+    "media_kind",
+    "is_media_file",
+    "ugoira_delays",
+    "ugoira_to_webp",
+    "frame_count",
+    "frame_times",
+    "read_frame",
+    "media_size",
+    "is_animated",
+]
