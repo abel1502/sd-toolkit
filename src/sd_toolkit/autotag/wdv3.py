@@ -8,6 +8,7 @@ from PIL import Image, ImageOps
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tag, Tags, tag_category, tag_confidence, tag_origin
 from sd_toolkit.autotag.autotagger import Autotagger, AutotaggerConfig
+from sd_toolkit.timm_model import TimmModel, resolve_device, empty_cuda_cache
 
 
 @define(kw_only=True)
@@ -56,10 +57,8 @@ class WDv3Predictions:
 
 
 @define(eq=False, repr=False)
-class _LoadedModel:
-    model: typing.Any
-    transform: typing.Any
-    device: typing.Any
+class _LoadedTagger:
+    model: TimmModel
     names: list[str]
     general_indexes: list[int]
     character_indexes: list[int]
@@ -86,7 +85,7 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
     MODEL_CARD_THRESHOLD: typing.ClassVar[float] = 0.6094
     
     def __init__(self) -> None:
-        self._models: dict[tuple[str, str | None, str], _LoadedModel] = {}
+        self._models: dict[tuple[str, str | None, str], _LoadedTagger] = {}
     
     def unload_models(self) -> None:
         """
@@ -95,12 +94,8 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         The models will be reloaded automatically on the next prediction.
         """
         
-        import torch
-        
         self._models.clear()
-        
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        empty_cuda_cache()
     
     @typing.override
     def get_tags(self, image: TaggedImage, config: WDv3AutotaggerConfig) -> Tags:
@@ -128,25 +123,17 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         
         loaded = self._get_model(config)
         
-        # The model expects the input to be padded to a square, then transformed normally.
-        tensor = loaded.transform(self._prepare_image(image.path))
-        
-        # WD taggers expect BGR rather than RGB.
-        tensor = tensor[[2, 1, 0], :, :]
-        tensor = tensor.unsqueeze(0).to(loaded.device)
-        
-        with torch.inference_mode():
-            if config.use_amp:
-                with torch.autocast(device_type="cuda", dtype=torch.float16):
-                    logits = loaded.model(tensor)
-            else:
-                logits = loaded.model(tensor)
+        # Note: The model pads the image to a square and converts it to BGR itself (see `TimmModel`)
+        logits = loaded.model.run(
+            [self._prepare_image(image.path)],
+            amp_dtype=torch.float16 if config.use_amp else None,
+        ).logits
         
         if logits.ndim != 2 or logits.shape != (1, len(loaded.names)):
             raise RuntimeError(f"Unexpected model output shape: {tuple(logits.shape)}")
         
         # Multi-label classification: sigmoid, not softmax.
-        probabilities = torch.sigmoid(logits[0]).float().cpu().tolist()
+        probabilities = torch.sigmoid(logits[0]).cpu().tolist()
         
         def select(indexes: list[int], threshold: float | None = None) -> dict[str, float]:
             selected = {
@@ -163,10 +150,8 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
             character=select(loaded.character_indexes, config.character_threshold),
         )
     
-    def _get_model(self, config: WDv3AutotaggerConfig) -> _LoadedModel:
-        import timm
-        
-        device = self._resolve_device(config.device)
+    def _get_model(self, config: WDv3AutotaggerConfig) -> _LoadedTagger:
+        device = resolve_device(config.device)
         
         if config.use_amp and device.type != "cuda":
             raise ValueError("use_amp=True requires a CUDA device")
@@ -181,22 +166,16 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         if config.revision is not None:
             model_name += f"@{config.revision}"
         
-        logger.info(f"Loading WD v3 tagger from {config.repo_id!r} on {device}")
-        
-        model = timm.create_model(model_name, pretrained=True).eval().to(device)
-        data_config = timm.data.resolve_model_data_config(model)
-        transform = timm.data.create_transform(**data_config, is_training=False)
+        model = TimmModel.load(model_name, device=str(device), pad=True, bgr=True)
         
         names, general_indexes, character_indexes, rating_indexes = self._load_labels(
             config.repo_id,
             config.revision,
-            num_classes=model.num_classes,
+            num_classes=model.model.num_classes,
         )
         
-        loaded = _LoadedModel(
+        loaded = _LoadedTagger(
             model=model,
-            transform=transform,
-            device=device,
             names=names,
             general_indexes=general_indexes,
             character_indexes=character_indexes,
@@ -207,20 +186,6 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         logger.info("WD v3 tagger ready")
         
         return loaded
-    
-    @staticmethod
-    def _resolve_device(device: str | None) -> typing.Any:
-        import torch
-        
-        if device is None:
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-        
-        result = torch.device(device)
-        
-        if result.type == "cuda" and not torch.cuda.is_available():
-            raise RuntimeError("CUDA was requested but is unavailable")
-        
-        return result
     
     @classmethod
     def _load_labels(
@@ -300,14 +265,7 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         else:
             image = image.convert("RGB")
         
-        # Pad to a square without distorting the image.
-        width, height = image.size
-        side = max(width, height)
-        
-        square = Image.new("RGB", (side, side), (255, 255, 255))
-        square.paste(image, ((side - width) // 2, (side - height) // 2))
-        
-        return square
+        return image
 
 
 __all__ = [

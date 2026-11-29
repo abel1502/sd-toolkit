@@ -1,0 +1,526 @@
+"""
+Per-image feature vectors (hashes and embeddings), and the store they're computed and kept in.
+
+Used to find similar images (see `similarity`), but not specific to it.
+"""
+
+import typing
+import pathlib
+import functools
+import sqlite3
+import concurrent.futures
+from abc import ABC, abstractmethod
+
+import numpy as np
+import imagehash
+import photo_dna_rs
+from attrs import define
+from xxhash import xxh3_128
+from PIL import Image
+from loguru import logger
+
+from sd_toolkit.image import TaggedImage
+from sd_toolkit import media
+
+
+type Metric = typing.Literal["exact", "hamming", "euclidean", "cosine"]
+"""
+How the feature vectors are compared:
+- `"exact"`: equal or not (the distance is always 0);
+- `"hamming"`: the number of differing bits;
+- `"euclidean"`: the Euclidean distance;
+- `"cosine"`: 1 minus the cosine similarity (0 for the same direction, 2 for the opposite one).
+"""
+
+
+class ImageSource:
+    """
+    The image a feature is computed from. The file is decoded lazily, at most once for all the features.
+    """
+    
+    FRAME_SIZE: typing.ClassVar[int] = 512
+    
+    image: TaggedImage
+    
+    def __init__(self, image: TaggedImage):
+        self.image = image
+    
+    @property
+    def path(self) -> pathlib.Path:
+        return self.image.path
+    
+    @functools.cached_property
+    def is_still(self) -> bool:
+        return self.image.media_kind == "image" and not self.image.is_animated()
+    
+    @functools.cached_property
+    def pixels(self) -> Image.Image | None:
+        """
+        The full-size image, as RGB or RGBA (only if the alpha channel isn't fully opaque). `None` for animated files.
+        """
+        
+        if not self.is_still:
+            return None
+        
+        result = media.read_frame(self.path)
+        if result.mode == "RGBA" and result.getchannel("A").getextrema() == (255, 255):
+            result = result.convert("RGB")
+        return result
+    
+    @functools.cached_property
+    def frame(self) -> Image.Image:
+        """
+        A representative frame (the middle one for animated files) as RGB composited over white, downscaled to
+        fit into `FRAME_SIZE`. This is what the perceptual features and the embeddings are computed from.
+        """
+        
+        if self.is_still:
+            result = self.pixels
+            assert result is not None
+        else:
+            result = media.read_frame(self.path, media.frame_count(self.path) // 2)
+        
+        if result.mode == "RGBA":
+            result = Image.alpha_composite(Image.new("RGBA", result.size, (255, 255, 255, 255)), result).convert("RGB")
+        else:
+            result = result.convert("RGB")
+        result.thumbnail((self.FRAME_SIZE, self.FRAME_SIZE), Image.Resampling.BILINEAR)
+        return result
+    
+    def release_pixels(self) -> None:
+        """
+        Frees the full-size image (keeping `frame`, if it was computed already).
+        """
+        
+        self.__dict__.pop("pixels", None)
+
+
+class Feature(ABC):
+    """
+    A vector computed for every image, so that similar images have close vectors.
+    
+    Features are identified by their `name` (they compare and hash by it), so it must not change after
+    construction: freeze the fields it depends on (e.g. with `on_setattr=attrs.setters.frozen`, or a frozen class).
+    Subclasses defined with attrs need `eq=False`, so that they keep this identity.
+    
+    Features are computed for one image at a time (in parallel threads). Override `compute_batch` and set
+    `batch_size` instead for features that are much faster in batches (e.g. models running on a GPU).
+    """
+    
+    metric: typing.ClassVar[Metric]
+    dtype: typing.ClassVar[type[np.generic]]
+    batch_size: typing.ClassVar[int | None] = None
+    """
+    If not `None`, the feature is computed with `compute_batch` (in the main thread) instead of `compute`.
+    """
+    
+    @property
+    @abstractmethod
+    def name(self) -> str:
+        """
+        Identifies the feature (including its parameters) in the store. Must change whenever the values do.
+        """
+        ...
+    
+    @property
+    def label(self) -> str:
+        """
+        How the feature is called in the widgets.
+        """
+        
+        return self.name
+    
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Feature):
+            return NotImplemented
+        return self.name == other.name
+    
+    def __hash__(self) -> int:
+        return hash(self.name)
+    
+    def compute(self, source: ImageSource) -> np.ndarray | None:
+        """
+        :returns: A 1D array of the same length for all the images, or `None` if the feature doesn't apply to
+            the image.
+        """
+        
+        return self.compute_batch([source])[0]
+    
+    def compute_batch(self, sources: list[ImageSource]) -> list[np.ndarray | None]:
+        return [self.compute(source) for source in sources]
+
+
+@define(frozen=True, eq=False)
+class FileHash(Feature):
+    """
+    A hash of the file contents.
+    """
+    
+    metric: typing.ClassVar[Metric] = "exact"
+    dtype: typing.ClassVar[type[np.generic]] = np.uint8
+    
+    @property
+    @typing.override
+    def name(self) -> str:
+        return "file_xxh3_128"
+    
+    @property
+    @typing.override
+    def label(self) -> str:
+        return "file hash"
+    
+    @typing.override
+    def compute(self, source: ImageSource) -> np.ndarray | None:
+        hasher = xxh3_128()
+        with source.path.open("rb") as file:
+            while chunk := file.read(1 << 20):
+                hasher.update(chunk)
+        return np.frombuffer(hasher.digest(), dtype=np.uint8)
+
+
+@define(frozen=True, eq=False)
+class PixelHash(Feature):
+    """
+    A hash of the decoded pixels (for still images only).
+    """
+    
+    metric: typing.ClassVar[Metric] = "exact"
+    dtype: typing.ClassVar[type[np.generic]] = np.uint8
+    
+    @property
+    @typing.override
+    def name(self) -> str:
+        return "pixels_xxh3_128"
+    
+    @property
+    @typing.override
+    def label(self) -> str:
+        return "pixel hash"
+    
+    @typing.override
+    def compute(self, source: ImageSource) -> np.ndarray | None:
+        pixels = source.pixels
+        if pixels is None:
+            return None
+        
+        hasher = xxh3_128()
+        hasher.update(f"{pixels.mode}|{pixels.width}|{pixels.height}|".encode())
+        hasher.update(pixels.tobytes())
+        return np.frombuffer(hasher.digest(), dtype=np.uint8)
+
+
+@define(frozen=True, eq=False)
+class PerceptualHash(Feature):
+    """
+    The pHash, the dHash and the vertical dHash of the image (see `imagehash`) together, as `3 * hash_size**2` bits.
+    Combining them separates near-duplicates from unrelated images much better than any of them alone.
+    
+    Robust to re-encoding, resizing and small edits; less so to larger local edits and crops (they shift the image).
+    Ignores the colors (grayscale versions match).
+    """
+    
+    metric: typing.ClassVar[Metric] = "hamming"
+    dtype: typing.ClassVar[type[np.generic]] = np.uint8
+    
+    hash_size: int = 8
+    
+    @property
+    @typing.override
+    def name(self) -> str:
+        return f"perceptual_{self.hash_size}"
+    
+    @property
+    @typing.override
+    def label(self) -> str:
+        return "perceptual hash"
+    
+    @typing.override
+    def compute(self, source: ImageSource) -> np.ndarray | None:
+        bits = np.concatenate([
+            func(source.frame, hash_size=self.hash_size).hash.flatten()
+            for func in (imagehash.phash, imagehash.dhash, imagehash.dhash_vertical)
+        ])
+        return np.packbits(bits)
+
+
+@define(frozen=True, eq=False)
+class PhotoDNAHash(Feature):
+    """
+    The PhotoDNA hash of the image (144 bytes, compared by the Euclidean distance).
+    
+    Robust to re-encoding, resizing and small edits, but not to color changes (grayscale versions don't match).
+    """
+    
+    metric: typing.ClassVar[Metric] = "euclidean"
+    dtype: typing.ClassVar[type[np.generic]] = np.uint8
+    
+    SIZE: typing.ClassVar[int] = 256
+    """
+    The image is downscaled to fit into this size first: the hash barely changes, and it's much faster.
+    """
+    
+    @property
+    @typing.override
+    def name(self) -> str:
+        return "photodna"
+    
+    @property
+    @typing.override
+    def label(self) -> str:
+        return "PhotoDNA"
+    
+    @typing.override
+    def compute(self, source: ImageSource) -> np.ndarray | None:
+        frame = source.frame.copy()
+        frame.thumbnail((self.SIZE, self.SIZE), Image.Resampling.BILINEAR)
+        pixels = np.asarray(frame).reshape(-1, 3).tolist()
+        hash = photo_dna_rs.Hash.from_rgb_pixels(frame.width, frame.height, pixels)
+        return np.frombuffer(hash.as_bytes(), dtype=np.uint8)
+
+
+class FeatureStore:
+    """
+    Computes the features of images and keeps them in an SQLite database, so that only new or changed files
+    have to be processed again. The features are kept per file version (path and modification time).
+    
+    The store belongs to a project (like the dataset's checkpoints): by default, it's `features.sqlite` in the
+    current directory.
+    """
+    
+    DEFAULT_PATH: typing.ClassVar[pathlib.Path] = pathlib.Path("features.sqlite")
+    
+    path: pathlib.Path | None
+    """
+    `None` for a store that's only kept in memory.
+    """
+    _connection: sqlite3.Connection | None
+    
+    def __init__(self, path: pathlib.Path | str | None = DEFAULT_PATH):
+        self.path = None if path is None else pathlib.Path(path)
+        self._connection = None
+    
+    @classmethod
+    def cast(cls, value: FeatureStore | pathlib.Path | str | None) -> FeatureStore:
+        """
+        Note: `None` makes an in-memory store.
+        """
+        
+        if isinstance(value, FeatureStore):
+            return value
+        return cls(value)
+    
+    @property
+    def connection(self) -> sqlite3.Connection:
+        if self._connection is None:
+            if self.path is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+            self._connection = sqlite3.connect(":memory:" if self.path is None else self.path, timeout=60)
+            with self._connection:
+                self._connection.execute(
+                    "CREATE TABLE IF NOT EXISTS features (feature TEXT, key TEXT, value BLOB, PRIMARY KEY (feature, key))"
+                )
+        return self._connection
+    
+    def close(self) -> None:
+        if self._connection is not None:
+            self._connection.close()
+            self._connection = None
+    
+    @staticmethod
+    def file_key(path: pathlib.Path) -> str | None:
+        """
+        Identifies the current version of the file. `None` if it doesn't exist.
+        """
+        
+        try:
+            return f"{path}|{path.stat().st_mtime_ns}"
+        except FileNotFoundError:
+            return None
+    
+    def _read(self, feature: Feature, keys: list[str]) -> dict[str, np.ndarray | None]:
+        result: dict[str, np.ndarray | None] = {}
+        # Note: SQLite limits the number of query parameters
+        for start in range(0, len(keys), 500):
+            chunk = keys[start:start + 500]
+            rows = self.connection.execute(
+                f"SELECT key, value FROM features WHERE feature = ? AND key IN ({", ".join("?" * len(chunk))})",
+                [feature.name, *chunk],
+            )
+            for key, value in rows:
+                # An empty value means that the feature doesn't apply to the file
+                result[key] = np.frombuffer(value, dtype=feature.dtype) if value else None
+        return result
+    
+    def _write(self, feature: Feature, values: list[tuple[str, np.ndarray | None]]) -> None:
+        with self.connection:
+            self.connection.executemany(
+                "INSERT OR REPLACE INTO features (feature, key, value) VALUES (?, ?, ?)",
+                [(feature.name, key, b"" if value is None else value.tobytes()) for key, value in values],
+            )
+    
+    def compute(
+        self,
+        images: typing.Sequence[TaggedImage],
+        features: typing.Iterable[Feature],
+        *,
+        progressbar: typing.Callable[[list[TaggedImage]], typing.Iterable[TaggedImage]] = lambda x: x,
+        workers: int | None = None,
+    ) -> dict[Feature, list[np.ndarray | None]]:
+        """
+        Computes the features of the images that aren't in the store yet, and returns those of all the images.
+        
+        :param progressbar: Wraps the list of the images whose features aren't in the store (e.g. `tqdm`).
+        :param workers: The number of threads computing the features. Defaults to the number of CPUs.
+        :returns: For each feature, its value for each image (`None` where it doesn't apply or failed to compute).
+        """
+        
+        features = list(dict.fromkeys(features))
+        keys = [self.file_key(image.path) for image in images]
+        
+        result: dict[Feature, list[np.ndarray | None]] = {feature: [None] * len(images) for feature in features}
+        missing: dict[int, list[Feature]] = {}
+        for feature in features:
+            stored = self._read(feature, [key for key in keys if key is not None])
+            for idx, key in enumerate(keys):
+                if key is None:
+                    continue
+                if key in stored:
+                    result[feature][idx] = stored[key]
+                else:
+                    missing.setdefault(idx, []).append(feature)
+        
+        if not missing:
+            return result
+        
+        def prepare(idx: int) -> tuple[ImageSource, dict[Feature, np.ndarray | None]]:
+            source = ImageSource(images[idx])
+            values: dict[Feature, np.ndarray | None] = {}
+            for feature in missing[idx]:
+                if feature.batch_size is not None:
+                    continue
+                try:
+                    values[feature] = feature.compute(source)
+                except Exception as e:
+                    logger.warning(f"Failed to compute the {feature.label} of {source.path}: {type(e).__name__}: {e}")
+            if any(feature.batch_size is not None for feature in missing[idx]):
+                try:
+                    # Decoded here, in parallel, rather than in the main thread
+                    source.frame
+                except Exception as e:
+                    logger.warning(f"Failed to read {source.path}: {type(e).__name__}: {e}")
+            # Note: Only the downscaled frame is kept until the batched features are computed
+            source.release_pixels()
+            return source, values
+        
+        todo = list(missing)
+        # Note: Usually a single index, but a dataset may hold the same file twice
+        indices_by_key: dict[str, list[int]] = {}
+        for idx in todo:
+            indices_by_key.setdefault(keys[idx], []).append(idx)
+        batched = [feature for feature in features if feature.batch_size is not None]
+        chunk_size = max([64, *(feature.batch_size for feature in batched)])
+        chunks = [todo[start:start + chunk_size] for start in range(0, len(todo), chunk_size)]
+        bar = iter(progressbar([images[idx] for idx in todo]))
+        
+        with concurrent.futures.ThreadPoolExecutor(workers) as executor:
+            submit = lambda chunk: [executor.submit(prepare, idx) for idx in chunk]
+            pending = submit(chunks[0])
+            for chunk_idx, chunk in enumerate(chunks):
+                prepared = [future.result() for future in pending]
+                # Note: The next chunk is decoded while the batched features of this one are computed
+                if chunk_idx + 1 < len(chunks):
+                    pending = submit(chunks[chunk_idx + 1])
+                
+                computed: dict[Feature, list[tuple[str, np.ndarray | None]]] = {feature: [] for feature in features}
+                for idx, (_, values) in zip(chunk, prepared):
+                    for feature, value in values.items():
+                        computed[feature].append((keys[idx], value))
+                
+                for feature in batched:
+                    positions = [
+                        pos for pos, idx in enumerate(chunk)
+                        if feature in missing[idx] and "frame" in prepared[pos][0].__dict__
+                    ]
+                    for start in range(0, len(positions), feature.batch_size):
+                        part = positions[start:start + feature.batch_size]
+                        try:
+                            values = feature.compute_batch([prepared[pos][0] for pos in part])
+                        except Exception as e:
+                            logger.opt(exception=True).warning(f"Failed to compute the {feature.label} of {len(part)} images: {type(e).__name__}: {e}")
+                            continue
+                        for pos, value in zip(part, values):
+                            computed[feature].append((keys[chunk[pos]], value))
+                
+                for feature, values in computed.items():
+                    normalized = [
+                        (key, None if value is None else np.ascontiguousarray(value, dtype=feature.dtype).ravel())
+                        for key, value in values
+                    ]
+                    # Note: Failures aren't stored, in case they're transient
+                    self._write(feature, normalized)
+                    for key, value in normalized:
+                        for idx in indices_by_key[key]:
+                            result[feature][idx] = value
+                
+                for _ in chunk:
+                    next(bar, None)
+        
+        # Lets the progress bar finish
+        for _ in bar:
+            pass
+        
+        return result
+    
+    def count(self) -> int:
+        return self.connection.execute("SELECT COUNT(*) FROM features").fetchone()[0]
+    
+    def prune(self) -> int:
+        """
+        Removes the features of the files that were changed or removed since.
+        
+        :returns: How many values were removed.
+        """
+        
+        keys = [key for key, in self.connection.execute("SELECT DISTINCT key FROM features")]
+        stale = [key for key in keys if self.file_key(pathlib.Path(key.rpartition("|")[0])) != key]
+        removed = 0
+        with self.connection:
+            for start in range(0, len(stale), 500):
+                chunk = stale[start:start + 500]
+                removed += self.connection.execute(
+                    f"DELETE FROM features WHERE key IN ({", ".join("?" * len(chunk))})",
+                    chunk,
+                ).rowcount
+        self.connection.execute("VACUUM")
+        return removed
+    
+    def clear(self, feature: Feature | None = None) -> None:
+        """
+        Removes all the values (or only those of `feature`).
+        """
+        
+        with self.connection:
+            if feature is None:
+                self.connection.execute("DELETE FROM features")
+            else:
+                self.connection.execute("DELETE FROM features WHERE feature = ?", [feature.name])
+        self.connection.execute("VACUUM")
+    
+    def __repr__(self) -> str:
+        if self.path is None:
+            return f"<FeatureStore in memory, {self.count()} values>"
+        
+        size = self.path.stat().st_size if self.path.is_file() else 0
+        return f"<FeatureStore at {self.path}, {self.count()} values, {size / 2**20:,.1f} MiB>"
+
+
+__all__ = [
+    "Metric",
+    "ImageSource",
+    "Feature",
+    "FileHash",
+    "PixelHash",
+    "PerceptualHash",
+    "PhotoDNAHash",
+    "FeatureStore",
+]
