@@ -23,6 +23,7 @@
     - Protected tags, instead of a single trigger
     - Tag dropout
     - Models in non-diffusers format?
+    - Support for hierarchical tags (shuffling and dropout correctly handling children, for example)
   - Also expose configs publicly
 - Add an API wrapper for sd-webui-forge-neo
   - Here or in idofront. In fact, maybe merge idofront into here?
@@ -40,3 +41,8 @@
     - "set up a directory for a lora" (templated `./scrape.ps1` + `.vscode` + `anima/[name].ipynb`)
     - May need to be at least partially defined within user config
 - Video support in some way?
+- In the hierarchical tags format, allow using a namespace tag with braces without adding the namespace tag standalone
+  - `foo { bar, baz }` should still by default add `foo, foo::bar, foo::baz`
+  - Some other syntax? `foo::{ bar, baz }`, perhaps. But it should still carry over through a hierarchical dict
+    - Unless we drop the hierarchical dict format...?
+    - Or maybe we add a `.` tag to the hierarchical dict to signify the presence of the parent tag. Add it implicitly, remove with special syntax. I like that!
