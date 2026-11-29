@@ -3,9 +3,12 @@ Loading and running `timm` models (e.g. for embeddings and autotagging). Require
 is only imported when a model is loaded.
 
 Loaded models are shared: all the users of a model on the same device (e.g. a WD tagger used both by
-`WDv3Autotagger` and by a `TimmEmbedding`) use the same weights, kept by `TimmModel`. See
+`ClassifierAutotagger` and by a `TimmEmbedding`) use the same weights, kept by `TimmModel`. See
 `TimmModel.loaded_models` for what's loaded, and `TimmModel.unload_model` and `TimmModel.unload_all` for
 freeing the memory: models are loaded again automatically when they're needed.
+
+Models that `timm` can't load by itself (e.g. with another architecture, or weights in another format) can be
+registered with `TimmModel.register`, and are then used like the others.
 """
 
 import typing
@@ -69,6 +72,7 @@ class _Weights:
     model: torch.nn.Module
     data_config: dict[str, typing.Any]
     device: torch.device
+    pad_color: tuple[int, int, int]
 
 
 @define(frozen=True)
@@ -104,13 +108,15 @@ class TimmModel:
     """
     By model name and device.
     """
+    _creators: typing.ClassVar[dict[str, typing.Callable[[], torch.nn.Module]]] = {}
     
     name: str
     device: torch.device
     pad: bool
     """
-    Whether the images are padded to squares (with white) before the model's own preprocessing. Otherwise
-    the preprocessing usually crops the center, dropping the edges of tall or wide images.
+    Whether the images are padded to squares (with white, unless the model has a `pad_color`, see `register`)
+    before the model's own preprocessing. Otherwise the preprocessing usually crops the center, dropping the
+    edges of tall or wide images.
     """
     bgr: bool
     """
@@ -138,6 +144,18 @@ class TimmModel:
         result = cls(name=name, device=resolve_device(device), pad=pad, bgr=bgr)
         result._weights()
         return result
+    
+    @classmethod
+    def register(cls, name: str, create: typing.Callable[[], torch.nn.Module]) -> None:
+        """
+        Makes `load` use `create` for the model `name`, instead of `timm.create_model(name, pretrained=True)`.
+        
+        :param create: Returns the model with its weights, which must be like `timm`'s: with `forward_features`
+            and `forward_head(features, pre_logits=...)`, and a `pretrained_cfg` for the preprocessing (see
+            `timm.data.resolve_model_data_config`). It may also have a `pad_color` (RGB, see `pad`).
+        """
+        
+        cls._creators[name] = create
     
     @classmethod
     def loaded_models(cls) -> list[LoadedModel]:
@@ -175,8 +193,14 @@ class TimmModel:
             import timm.data
             
             logger.info(f"Loading {self.name!r} on {self.device}")
-            model = timm.create_model(self.name, pretrained=True).eval().to(self.device)
-            weights = _Weights(model=model, data_config=timm.data.resolve_model_data_config(model), device=self.device)
+            create = self._creators.get(self.name)
+            model = (create() if create is not None else timm.create_model(self.name, pretrained=True)).eval().to(self.device)
+            weights = _Weights(
+                model=model,
+                data_config=timm.data.resolve_model_data_config(model),
+                device=self.device,
+                pad_color=tuple(getattr(model, "pad_color", (255, 255, 255))),
+            )
             self._loaded[key] = weights
         return weights
     
@@ -206,7 +230,7 @@ class TimmModel:
         :returns: The model's input for the image, `(channels, height, width)`.
         """
         
-        tensor = self.transform(pad_to_square(image) if self.pad else image)
+        tensor = self.transform(pad_to_square(image, self._weights().pad_color) if self.pad else image)
         return tensor[[2, 1, 0]] if self.bgr else tensor
     
     def run(self, images: list[Image.Image], *, amp_dtype: torch.dtype | None = None) -> TimmOutput:

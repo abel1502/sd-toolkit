@@ -9,7 +9,7 @@ from PIL import Image
 from sd_toolkit.tags import Tags, tag_confidence, tag_origin
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.features import Feature, FeatureStore, ImageSource, Metric
-from sd_toolkit.tag_prediction import TagPredictor, TagPredictorConfig
+from sd_toolkit.autotag.tag_prediction import TagPredictor, TagPredictorConfig
 
 
 @define(frozen=True, eq=False)

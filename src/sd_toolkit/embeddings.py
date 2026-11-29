@@ -70,7 +70,7 @@ class TimmEmbedding(Feature):
     @classmethod
     def wd_tagger(cls, repo_id: str = TimmModel.REPO_ID_WD_V3, **kwargs: typing.Any) -> TimmEmbedding:
         """
-        A WD tagger (see `WDv3Autotagger`): trained to predict Danbooru tags, so it captures what the images depict
+        A WD tagger (see `ClassifierAutotagger`): trained to predict Danbooru tags, so it captures what the images depict
         (characters, clothing, poses, style).
         """
         
@@ -95,7 +95,7 @@ class TimmEmbedding(Feature):
     @typing.override
     def unload(self) -> None:
         """
-        Frees the memory of the model (also for its other users, e.g. a `WDv3Autotagger` with the same model,
+        Frees the memory of the model (also for its other users, e.g. a `ClassifierAutotagger` with the same model,
         see `timm_model`). It's loaded again when needed.
         """
         

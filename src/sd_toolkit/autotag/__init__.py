@@ -1,17 +1,37 @@
 from .autotagger import Autotagger, AutotaggerConfig
 from .bdtm import BDTMAutotagger, BDTMAutotaggerConfig
-from .wdv3 import WDv3Autotagger, WDv3AutotaggerConfig
+from .classifier import (
+    ClassifierAutotagger,
+    ClassifierAutotaggerConfig,
+    ClassifierPredictions,
+    TaggerModel,
+    TaggerLabels,
+    TimmTagger,
+    PixAITagger,
+    CamieTagger,
+    EnsembleTagger,
+)
 from .llm import LLMTagger, LLMTaggerConfig, TagVerdict, TextItem
+from .tag_prediction import TagPredictor, TagPredictorConfig
 
 __all__ = [
     "Autotagger",
     "AutotaggerConfig",
     "BDTMAutotagger",
     "BDTMAutotaggerConfig",
-    "WDv3Autotagger",
-    "WDv3AutotaggerConfig",
+    "ClassifierAutotagger",
+    "ClassifierAutotaggerConfig",
+    "ClassifierPredictions",
+    "TaggerModel",
+    "TaggerLabels",
+    "TimmTagger",
+    "PixAITagger",
+    "CamieTagger",
+    "EnsembleTagger",
     "LLMTagger",
     "LLMTaggerConfig",
     "TagVerdict",
     "TextItem",
+    "TagPredictor",
+    "TagPredictorConfig",
 ]

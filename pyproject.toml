@@ -63,6 +63,8 @@ torch = [
   "timm",
   "huggingface-hub",
   "safetensors",
+  "onnxruntime-gpu>=1.32.0",
+  "transformers>=5.24.1",
 ]
 
 [dependency-groups]

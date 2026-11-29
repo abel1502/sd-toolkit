@@ -41,17 +41,18 @@ from sd_toolkit.thumbnail_cache import ThumbnailCache
 from sd_toolkit.features import Feature, FileHash, PixelHash, PerceptualHash, PhotoDNAHash, FeatureStore
 from sd_toolkit.timm_model import TimmModel
 from sd_toolkit.embeddings import TimmEmbedding
-from sd_toolkit.tag_prediction import TagPredictor, TagPredictorConfig
 from sd_toolkit.similarity import Relation, Criterion, HASH_CRITERIA, DEFAULT_CRITERIA, SimilarityGroup, SimilarityResult, SimilarityFinder
 from sd_toolkit.autotag import (
     Autotagger,
     AutotaggerConfig,
     BDTMAutotagger,
     BDTMAutotaggerConfig,
-    WDv3Autotagger,
-    WDv3AutotaggerConfig,
+    ClassifierAutotagger,
+    ClassifierAutotaggerConfig,
     LLMTagger,
     LLMTaggerConfig,
+    TagPredictor,
+    TagPredictorConfig,
 )
 # Not re-exported here: sd_toolkit.diff, sd_toolkit.storage
 
@@ -122,8 +123,8 @@ __all__ = [
     "AutotaggerConfig",
     "BDTMAutotagger",
     "BDTMAutotaggerConfig",
-    "WDv3Autotagger",
-    "WDv3AutotaggerConfig",
+    "ClassifierAutotagger",
+    "ClassifierAutotaggerConfig",
     "LLMTagger",
     "LLMTaggerConfig",
     "ThumbnailCache",
