@@ -32,6 +32,7 @@ class AutotaggerConfig:
         return copy.deepcopy(self)
 
 
+# TODO: Batching?
 class Autotagger[ConfigT: AutotaggerConfig](ABC):
     """
     Common interface for image autotaggers.

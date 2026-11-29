@@ -29,6 +29,7 @@
   - Useful for selecting things to tag that are hard to define
   - Would need a UI widget
   - Use Nvidia Kumo for tag prediction?
+  - Check out DINOv3, WDv3, C-RADIOv4
 - CLI
   - Some commands specific to me:
     - `_process_civitai.py`, `_add_metadata.py`

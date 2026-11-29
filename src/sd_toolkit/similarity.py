@@ -169,6 +169,7 @@ def default_quality(image: TaggedImage) -> tuple[typing.Any, ...]:
     Only used to order the groups.
     """
     
+    # TODO: Also prefer colored versions to (more) monochrome ones (e.g. by the mean saturation of a thumbnail)
     try:
         width, height = image.size()
     except Exception:
