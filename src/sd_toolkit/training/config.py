@@ -156,10 +156,10 @@ class TrainingConfig:
         if dataset:
             self.dataset.write_raw(self.image_dir, naming_strategy=FlatNaming(), overwrite=True)
         if config:
-            with self.config_toml_path.open("w") as f:
+            with self.config_toml_path.open("w", encoding="utf-8") as f:
                 tomlkit.dump(self.config_toml, f)
         if protected_tags:
-            pathlib.Path(self.protected_tags_file).write_text(self.protected_tags.to_plain(trailing_comma=False))
+            pathlib.Path(self.protected_tags_file).write_text(self.protected_tags.to_plain(trailing_comma=False), encoding="utf-8")
         if sample_prompts:
             pathlib.Path(self.sample_prompts_file).write_text(
                 "\n".join(prompt.to_kohya() for prompt in self.sample_prompts),
