@@ -12,6 +12,7 @@ import json
 from abc import ABC, abstractmethod
 
 import numpy as np
+import pandas as pd
 from attrs import define, field, frozen, validators
 from frozendict import frozendict
 from PIL import Image
@@ -35,6 +36,15 @@ The categories of the models' outputs. The ratings (e.g. `general` or `explicit`
 _TAG_CATEGORIES: typing.Final[dict[str, TagCategory]] = dict(year="meta")
 """
 The `tag_category` of the categories that aren't Danbooru's.
+"""
+
+_RATINGS: typing.Final[dict[str, str]] = {
+    f"{prefix}{name[:length]}": name
+    for name in ("general", "sensitive", "questionable", "explicit")
+    for prefix, length in (("rating:", 1), ("rating_", None))
+}
+"""
+The other models' names of the ratings, which are WD's (`general`, `sensitive`, `questionable` and `explicit`).
 """
 
 # Danbooru's category IDs, as used in the `selected_tags.csv` of the WD taggers
@@ -133,8 +143,6 @@ class TimmTagger(TaggerModel):
     
     @typing.override
     def _load_labels(self) -> TaggerLabels:
-        import pandas as pd
-        
         # Note: The rows are in the output order. The `tag_id` column has Danbooru's tag IDs, not output indexes
         frame = pd.read_csv(_download(self.labels_repo_id, "selected_tags.csv", self.labels_revision), usecols=["name", "category"])
         return TaggerLabels(
@@ -258,7 +266,7 @@ class PixAITagger(TimmTagger):
         categories = [_PIXAI_CATEGORIES.get(category, category) for category, count in config["tags_split"] for _ in range(count)]
         thresholds = {_PIXAI_CATEGORIES.get(category, category): value for category, value in config["category_best_threshold"].items()}
         return TaggerLabels(
-            names=tuple(config["tags"]),
+            names=tuple(_RATINGS.get(name, name) for name in config["tags"]),
             categories=tuple(categories),
             thresholds=frozendict(thresholds | self.default_thresholds),
         )
@@ -292,8 +300,8 @@ class CamieTagger(TaggerModel):
             mapping = json.load(file)["dataset_info"]["tag_mapping"]
         names = [mapping["idx_to_tag"][str(index)] for index in range(len(mapping["idx_to_tag"]))]
         return TaggerLabels(
-            names=tuple(names),
-            categories=tuple(mapping["tag_to_category"][name] for name in names),
+            names=tuple(_RATINGS.get(name, name) for name in names),
+            categories=tuple(mapping["tag_to_category"][name] for name in names),  # Note: Before the renaming
             thresholds=frozendict(dict.fromkeys(typing.get_args(LabelCategory.__value__), self.THRESHOLD) | self.default_thresholds),
         )
     
@@ -309,7 +317,12 @@ class CamieTagger(TaggerModel):
             providers: list[typing.Any] = ["CPUExecutionProvider"]
             if device.type == "cuda":
                 providers.insert(0, ("CUDAExecutionProvider", dict(device_id=device.index or 0)))
-            session = onnxruntime.InferenceSession(_download(self.repo_id, "camie-tagger-v2.onnx", self.revision), providers=providers)
+            options = onnxruntime.SessionOptions()
+            # Note: Only the errors, it warns about unimportant things (e.g. that some operations are on the CPU)
+            options.log_severity_level = 3
+            session = onnxruntime.InferenceSession(
+                _download(self.repo_id, "camie-tagger-v2.onnx", self.revision), options, providers=providers,
+            )
             self._sessions[key] = session
         return session
     
@@ -517,11 +530,8 @@ class ClassifierAutotagger(Autotagger[ClassifierAutotaggerConfig]):
         return self.predict_batch([image], config)[0]
     
     def predict_batch(self, images: list[TaggedImage], config: ClassifierAutotaggerConfig) -> list[ClassifierPredictions]:
-        model = config.tagger_model
-        device = resolve_device(config.device)
-        self._used.add((model, str(device)))
-        probabilities = model.probabilities([self.load_rgb_image(image.path) for image in images], device=device, use_amp=config.use_amp)
-        labels = model.labels
+        probabilities = self._probabilities(images, config)
+        labels = config.tagger_model.labels
         thresholds = np.array([config.threshold_of(category) for category in labels.categories])
         
         results = []
@@ -536,6 +546,21 @@ class ClassifierAutotagger(Autotagger[ClassifierAutotaggerConfig]):
                     tags.setdefault(category, {})[labels.names[index]] = float(row[index])
             results.append(ClassifierPredictions(ratings=ratings, tags=tags))
         return results
+    
+    def predict_proba(self, images: typing.Sequence[TaggedImage], config: ClassifierAutotaggerConfig) -> pd.DataFrame:
+        """
+        :returns: The probability of each of the model's labels (columns, including the ratings) for each image (rows,
+            in order). See `TaggerModel.labels` for their categories. Ignores the thresholds and the categories of
+            `config`.
+        """
+        
+        return pd.DataFrame(self._probabilities(images, config), columns=list(config.tagger_model.labels.names))
+    
+    def _probabilities(self, images: typing.Sequence[TaggedImage], config: ClassifierAutotaggerConfig) -> np.ndarray:
+        model = config.tagger_model
+        device = resolve_device(config.device)
+        self._used.add((model, str(device)))
+        return model.probabilities([self.load_rgb_image(image.path) for image in images], device=device, use_amp=config.use_amp)
 
 
 ClassifierAutotagger.MODELS.update(
