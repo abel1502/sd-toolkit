@@ -128,7 +128,7 @@ class RawRoot(Root):
             if (tags_file is None) != self.expect_no_tags:
                 logger.info(f"Image {img_file} has {"no" if tags_file is None else "unexpected"} tags")
             
-            tags: Tags = Tags.parse_plain(tags_file.read_text(), sep=self.tag_separator) if tags_file else Tags()
+            tags: Tags = Tags.parse_plain(tags_file.read_text(encoding="utf-8"), sep=self.tag_separator) if tags_file else Tags()
             
             logger.debug(f"Loading image {img_file} with tags {tags!r}")
             

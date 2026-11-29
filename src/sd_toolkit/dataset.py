@@ -931,7 +931,7 @@ class Dataset(typing.Sequence[TaggedImage]):
                 shutil.copyfile(img.path, dest_img_path)
             
             logger.debug(f"Writing image tags ({len(img.tags)}) to {dest_tags_path}")
-            dest_tags_path.write_text(f"{img.tags.to_plain()}\n")
+            dest_tags_path.write_text(f"{img.tags.to_plain()}\n", encoding="utf-8")
         
         if then_zip:
             dest_zip = dest.with_name(dest.name + ".zip")
