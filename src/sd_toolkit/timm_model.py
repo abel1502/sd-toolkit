@@ -1,11 +1,17 @@
 """
 Loading and running `timm` models (e.g. for embeddings and autotagging). Requires the `torch` extra, which
 is only imported when a model is loaded.
+
+Loaded models are shared: all the users of a model on the same device (e.g. a WD tagger used both by
+`WDv3Autotagger` and by a `TimmEmbedding`) use the same weights, kept by `TimmModel`. See
+`TimmModel.loaded_models` for what's loaded, and `TimmModel.unload_model` and `TimmModel.unload_all` for
+freeing the memory: models are loaded again automatically when they're needed.
 """
 
 import typing
+import gc
 
-from attrs import define
+from attrs import define, field
 from PIL import Image
 from loguru import logger
 if typing.TYPE_CHECKING:
@@ -40,6 +46,8 @@ def empty_cuda_cache() -> None:
     
     import torch
     
+    # Note: In case the models are only referenced by garbage cycles, which would keep their memory allocated
+    gc.collect()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
 
@@ -57,14 +65,47 @@ class TimmOutput:
 
 
 @define(eq=False, repr=False)
-class TimmModel:
+class _Weights:
+    model: torch.nn.Module
+    data_config: dict[str, typing.Any]
+    device: torch.device
+
+
+@define(frozen=True)
+class LoadedModel:
     """
-    A loaded model, with its preprocessing.
+    A model loaded by `TimmModel` (see `TimmModel.loaded_models`).
     """
     
     name: str
-    model: torch.nn.Module
-    transform: typing.Callable[[Image.Image], torch.Tensor]
+    device: str
+    size: int
+    """
+    The size of the weights, in bytes.
+    """
+    
+    def __repr__(self) -> str:
+        return f"<{self.name} on {self.device}, {self.size / 2**20:,.0f} MiB>"
+
+
+@define(eq=False, repr=False)
+class TimmModel:
+    """
+    A model with its preprocessing. Get one with `load`.
+    
+    The weights themselves are kept in a registry shared by all the instances (see the module documentation),
+    and loaded again when needed after being unloaded.
+    """
+    
+    REPO_ID_WD_CANARY: typing.ClassVar[str] = "ashen-sensored/wd-eva02-tagger-2026-canary"
+    REPO_ID_WD_V3: typing.ClassVar[str] = "SmilingWolf/wd-eva02-large-tagger-v3"
+    
+    _loaded: typing.ClassVar[dict[tuple[str, str], _Weights]] = {}
+    """
+    By model name and device.
+    """
+    
+    name: str
     device: torch.device
     pad: bool
     """
@@ -75,6 +116,7 @@ class TimmModel:
     """
     Whether the model expects BGR inputs (the WD taggers do).
     """
+    _transform: typing.Callable[[Image.Image], torch.Tensor] | None = field(default=None, init=False)
     
     @classmethod
     def load(
@@ -86,25 +128,77 @@ class TimmModel:
         bgr: bool = False,
     ) -> TimmModel:
         """
+        Loads the model, unless it's already loaded on the same device.
+        
         :param name: A `timm` model name, e.g. `"vit_base_patch14_reg4_dinov2.lvd142m"` or
             `"hf_hub:SmilingWolf/wd-eva02-large-tagger-v3"` (optionally with `@revision`).
         :param device: See `resolve_device`.
         """
         
-        import timm
-        import timm.data
+        result = cls(name=name, device=resolve_device(device), pad=pad, bgr=bgr)
+        result._weights()
+        return result
+    
+    @classmethod
+    def loaded_models(cls) -> list[LoadedModel]:
+        return [
+            LoadedModel(
+                name=name,
+                device=device,
+                size=sum(tensor.numel() * tensor.element_size() for tensor in (*weights.model.parameters(), *weights.model.buffers())),
+            )
+            for (name, device), weights in cls._loaded.items()
+        ]
+    
+    @classmethod
+    def unload_model(cls, name: str, device: str | None = None) -> None:
+        """
+        Frees the memory of the model (on `device`, or on all the devices). It's loaded again when needed.
+        """
         
-        resolved = resolve_device(device)
-        logger.info(f"Loading {name!r} on {resolved}")
+        keys = [key for key in cls._loaded if key[0] == name and (device is None or key[1] == str(resolve_device(device)))]
+        for key in keys:
+            del cls._loaded[key]
+        if keys:
+            empty_cuda_cache()
+    
+    @classmethod
+    def unload_all(cls) -> None:
+        cls._loaded.clear()
+        empty_cuda_cache()
+    
+    def _weights(self) -> _Weights:
+        key = (self.name, str(self.device))
+        weights = self._loaded.get(key)
+        if weights is None:
+            import timm
+            import timm.data
+            
+            logger.info(f"Loading {self.name!r} on {self.device}")
+            model = timm.create_model(self.name, pretrained=True).eval().to(self.device)
+            weights = _Weights(model=model, data_config=timm.data.resolve_model_data_config(model), device=self.device)
+            self._loaded[key] = weights
+        return weights
+    
+    @property
+    def model(self) -> torch.nn.Module:
+        """
+        Note: Don't keep a reference to it, so that unloading frees its memory.
+        """
         
-        model = timm.create_model(name, pretrained=True).eval().to(resolved)
-        data_config = timm.data.resolve_model_data_config(model)
-        if pad:
-            # Note: The images are squares already, so they're only resized
-            data_config["crop_pct"] = 1.0
-        transform = timm.data.create_transform(**data_config, is_training=False)
-        
-        return cls(name=name, model=model, transform=transform, device=resolved, pad=pad, bgr=bgr)
+        return self._weights().model
+    
+    @property
+    def transform(self) -> typing.Callable[[Image.Image], torch.Tensor]:
+        if self._transform is None:
+            import timm.data
+            
+            data_config = dict(self._weights().data_config)
+            if self.pad:
+                # Note: The images are squares already, so they're only resized
+                data_config["crop_pct"] = 1.0
+            self._transform = timm.data.create_transform(**data_config, is_training=False)
+        return self._transform
     
     def prepare(self, image: Image.Image) -> torch.Tensor:
         """
@@ -123,15 +217,16 @@ class TimmModel:
         
         import torch
         
+        model = self.model
         batch = torch.stack([self.prepare(image) for image in images]).to(self.device)
         with torch.inference_mode(), torch.autocast(
             device_type=self.device.type,
             dtype=amp_dtype,
             enabled=amp_dtype is not None and self.device.type == "cuda",
         ):
-            features = self.model.forward_features(batch)
-            embeddings = self.model.forward_head(features, pre_logits=True)
-            logits = self.model.forward_head(features)
+            features = model.forward_features(batch)
+            embeddings = model.forward_head(features, pre_logits=True)
+            logits = model.forward_head(features)
         
         return TimmOutput(embeddings=embeddings.float(), logits=logits.float())
 
@@ -141,5 +236,6 @@ __all__ = [
     "pad_to_square",
     "empty_cuda_cache",
     "TimmOutput",
+    "LoadedModel",
     "TimmModel",
 ]

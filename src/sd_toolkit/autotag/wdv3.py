@@ -8,7 +8,7 @@ from PIL import Image, ImageOps
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tag, Tags, tag_category, tag_confidence, tag_origin
 from sd_toolkit.autotag.autotagger import Autotagger, AutotaggerConfig
-from sd_toolkit.timm_model import TimmModel, resolve_device, empty_cuda_cache
+from sd_toolkit.timm_model import TimmModel, resolve_device
 
 
 @define(kw_only=True)
@@ -34,7 +34,7 @@ class WDv3AutotaggerConfig(AutotaggerConfig):
     Whether to use CUDA float16 autocast for inference.
     """
     
-    repo_id: str = field(factory=lambda: WDv3Autotagger.REPO_ID_CANARY)
+    repo_id: str = TimmModel.REPO_ID_WD_CANARY
     """
     The Hugging Face repository to load the model and tag metadata from.
     """
@@ -74,8 +74,6 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
     
     CONFIG_CLASS: type[WDv3AutotaggerConfig] = WDv3AutotaggerConfig
     
-    REPO_ID_CANARY: typing.ClassVar[str] = "ashen-sensored/wd-eva02-tagger-2026-canary"
-    REPO_ID_V3: typing.ClassVar[str] = "SmilingWolf/wd-eva02-large-tagger-v3"
     TAGS_FILENAME: typing.ClassVar[str] = "selected_tags.csv"
     
     DEFAULT_GENERAL_THRESHOLD: typing.ClassVar[float] = 0.3
@@ -89,13 +87,13 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
     
     def unload_models(self) -> None:
         """
-        Releases all loaded models and empties the CUDA cache.
-        
-        The models will be reloaded automatically on the next prediction.
+        Frees the memory of the models used by this autotagger (also for their other users, e.g. a `TimmEmbedding`
+        of the same tagger, see `timm_model`). They will be reloaded automatically on the next prediction.
         """
         
+        for loaded in self._models.values():
+            TimmModel.unload_model(loaded.model.name, str(loaded.model.device))
         self._models.clear()
-        empty_cuda_cache()
     
     @typing.override
     def get_tags(self, image: TaggedImage, config: WDv3AutotaggerConfig) -> Tags:

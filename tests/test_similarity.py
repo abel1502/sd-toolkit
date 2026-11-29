@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw, ImageFilter
 from sd_toolkit.dataset import Dataset
 from sd_toolkit.roots import RawRoot
 from sd_toolkit.features import FeatureStore, ImageSource, Feature, Metric
-from sd_toolkit.similarity import Relation, SimilarityFinder, DEFAULT_CRITERIA, Criterion, _close_pairs
+from sd_toolkit.similarity import Relation, SimilarityFinder, HASH_CRITERIA, Criterion, _close_pairs
 
 
 @pytest.fixture
@@ -74,7 +74,7 @@ class TestClosePairs:
 class TestFindSimilar:
     def test_relations(self, images_dir: pathlib.Path, store: FeatureStore) -> None:
         dataset = Dataset(RawRoot(images_dir, expect_no_tags=True))
-        result = SimilarityFinder(store=store).find(dataset)
+        result = SimilarityFinder(HASH_CRITERIA, store=store).find(dataset)
         
         groups = result.groups()
         assert len(groups) == 1
@@ -95,7 +95,7 @@ class TestFindSimilar:
     
     def test_view_and_sort(self, images_dir: pathlib.Path) -> None:
         dataset = Dataset(RawRoot(images_dir, expect_no_tags=True))
-        result = SimilarityFinder(store=None).find(dataset)
+        result = SimilarityFinder(HASH_CRITERIA, store=None).find(dataset)
         group = result.groups()[0]
         
         assert list(result.view(dataset)) == group.images
@@ -110,12 +110,12 @@ class TestFindSimilar:
     
     def test_stored(self, images_dir: pathlib.Path, store: FeatureStore) -> None:
         dataset = Dataset(RawRoot(images_dir, expect_no_tags=True))
-        first = SimilarityFinder(store=store).find(dataset)
-        assert store.count() == len(dataset) * len(DEFAULT_CRITERIA[:4])
+        first = SimilarityFinder(HASH_CRITERIA, store=store).find(dataset)
+        assert store.count() == len(dataset) * len(HASH_CRITERIA[:4])
         
         # Reopened from the file
         computed: list[int] = []
-        second = SimilarityFinder(store=store.path).find(dataset, progressbar=lambda images: computed.extend([len(images)]) or images)
+        second = SimilarityFinder(HASH_CRITERIA, store=store.path).find(dataset, progressbar=lambda images: computed.extend([len(images)]) or images)
         assert computed == []
         assert second.matches.keys() == first.matches.keys()
     

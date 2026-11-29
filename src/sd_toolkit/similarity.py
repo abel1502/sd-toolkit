@@ -16,10 +16,11 @@ A typical workflow::
     ...
     dataset.filter(widget.is_selected)
 
-The default criteria (see `DEFAULT_CRITERIA`) find identical files, re-encoded/resized/recompressed copies,
+The hash criteria (see `HASH_CRITERIA`) find identical files, re-encoded/resized/recompressed copies,
 and versions with small edits (watermarks, mosaic censoring, small color adjustments), plus, less reliably,
-versions with larger edits (black bars, slight crops). Images only related by their content (e.g. a sketch
-and the finished work) need an embedding (see `embeddings.TimmEmbedding`) with `Relation.RELATED`.
+versions with larger edits (black bars, slight crops). The default criteria (see `DEFAULT_CRITERIA`) add
+an embedding (see `embeddings.TimmEmbedding`), which also finds images only related by their content
+(e.g. a sketch and the finished work, or alternative versions).
 """
 
 import typing
@@ -31,6 +32,7 @@ from attrs import define
 
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.features import Feature, FeatureStore, FileHash, PixelHash, PerceptualHash, PhotoDNAHash, Metric
+from sd_toolkit.embeddings import TimmEmbedding
 if typing.TYPE_CHECKING:
     from sd_toolkit.dataset import Dataset
     from sd_toolkit.widgets.viewer import InfoFunc
@@ -82,7 +84,7 @@ class Criterion:
             raise ValueError(f"Exact features can only be used with `max_distance=0`, got {self.max_distance}")
 
 
-DEFAULT_CRITERIA: typing.Final[tuple[Criterion, ...]] = (
+HASH_CRITERIA: typing.Final[tuple[Criterion, ...]] = (
     Criterion(FileHash(), 0, Relation.IDENTICAL),
     Criterion(PixelHash(), 0, Relation.SAME_PIXELS),
     Criterion(PerceptualHash(), 16, Relation.NEAR_DUPLICATE),
@@ -90,10 +92,26 @@ DEFAULT_CRITERIA: typing.Final[tuple[Criterion, ...]] = (
     Criterion(PerceptualHash(), 32, Relation.SIMILAR),
 )
 """
+The criteria that only need hashes (fast, and no `torch` extra).
+
 The thresholds are based on synthetic tests: re-encoded, resized, watermarked and mosaic-censored copies were
 within 11 (of 192 bits) by the perceptual hash and within 90 by PhotoDNA, versions with a large black bar or
 a 5% crop within 37 by the perceptual hash, and unrelated images were never closer than 46 and 330 respectively.
 Real images (e.g. of the same artist, on plain backgrounds) are closer to each other than these, though.
+"""
+
+DEFAULT_CRITERIA: typing.Final[tuple[Criterion, ...]] = (
+    *HASH_CRITERIA,
+    Criterion(TimmEmbedding.wd_tagger(), 0.2, Relation.RELATED),
+)
+"""
+`HASH_CRITERIA` plus the WD tagger's embedding (requires the `torch` extra). Its model stays loaded after use,
+see `SimilarityFinder.unload_models`.
+
+The embedding and its threshold were chosen on a real dataset of digital art: related pairs (alternative
+versions, sketches and finished works) were within 0.22, and above about 0.23, unrelated images start
+to chain into large groups. DINOv3 did worse there: it missed some related pairs, and grouped images
+by their composition (e.g. different characters in the same setting).
 """
 
 
@@ -384,6 +402,14 @@ class SimilarityFinder:
     def features(self) -> list[Feature]:
         return list(dict.fromkeys(criterion.feature for criterion in self.criteria))
     
+    def unload_models(self) -> None:
+        """
+        Frees the memory of the models used by the features (see `Feature.unload`). They're loaded again when needed.
+        """
+        
+        for feature in self.features:
+            feature.unload()
+    
     def find(
         self,
         images: typing.Sequence[TaggedImage],
@@ -510,6 +536,7 @@ def _close_pairs(values: np.ndarray, metric: Metric, max_distance: float) -> typ
 __all__ = [
     "Relation",
     "Criterion",
+    "HASH_CRITERIA",
     "DEFAULT_CRITERIA",
     "Match",
     "GroupMember",

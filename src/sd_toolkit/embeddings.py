@@ -12,7 +12,7 @@ import numpy as np
 from attrs import define, field, setters
 
 from sd_toolkit.features import Feature, ImageSource, Metric
-from sd_toolkit.timm_model import TimmModel, empty_cuda_cache
+from sd_toolkit.timm_model import TimmModel
 
 
 @define(eq=False)
@@ -21,7 +21,7 @@ class TimmEmbedding(Feature):
     The pooled features (before the classification head) of a `timm` model, e.g. `"vit_base_patch14_reg4_dinov2.lvd142m"`
     or `"hf_hub:SmilingWolf/wd-eva02-large-tagger-v3"`. See the constructors for the recommended models.
     
-    The model is loaded lazily on first use, and stays loaded until `unload`.
+    The model is loaded lazily on first use, and stays loaded until `unload` (see `timm_model`).
     """
     
     metric: typing.ClassVar[Metric] = "cosine"
@@ -53,7 +53,8 @@ class TimmEmbedding(Feature):
     def dinov2(cls, size: typing.Literal["small", "base", "large", "giant"] = "base", **kwargs: typing.Any) -> TimmEmbedding:
         """
         DINOv2 (with registers): self-supervised, so it captures what the images look like (composition, shapes)
-        rather than what they depict.
+        rather than what they depict. On digital art, this tends to group unrelated images with similar compositions
+        (see `similarity.DEFAULT_CRITERIA`).
         """
         
         return cls(f"vit_{size}_patch14_reg4_dinov2.lvd142m", **kwargs)
@@ -67,7 +68,7 @@ class TimmEmbedding(Feature):
         return cls(f"vit_{size}_patch16_dinov3.lvd1689m", **kwargs)
     
     @classmethod
-    def wd_tagger(cls, repo_id: str = "SmilingWolf/wd-eva02-large-tagger-v3", **kwargs: typing.Any) -> TimmEmbedding:
+    def wd_tagger(cls, repo_id: str = TimmModel.REPO_ID_WD_V3, **kwargs: typing.Any) -> TimmEmbedding:
         """
         A WD tagger (see `WDv3Autotagger`): trained to predict Danbooru tags, so it captures what the images depict
         (characters, clothing, poses, style).
@@ -91,13 +92,16 @@ class TimmEmbedding(Feature):
             self._model = TimmModel.load(self.model_name, device=self.device, pad=self.pad_to_square, bgr=self.bgr)
         return self._model
     
+    @typing.override
     def unload(self) -> None:
         """
-        Releases the model (it's loaded again when needed).
+        Frees the memory of the model (also for its other users, e.g. a `WDv3Autotagger` with the same model,
+        see `timm_model`). It's loaded again when needed.
         """
         
-        self._model = None
-        empty_cuda_cache()
+        if self._model is not None:
+            TimmModel.unload_model(self._model.name, str(self._model.device))
+            self._model = None
     
     @typing.override
     def compute_batch(self, sources: list[ImageSource]) -> list[np.ndarray | None]:

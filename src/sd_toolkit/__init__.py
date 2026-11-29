@@ -38,8 +38,9 @@ from sd_toolkit.gallery_dl import BaseGalleryDLPost, BaraagPost, DanbooruPost, G
 from sd_toolkit.config import Config
 from sd_toolkit.thumbnail_cache import ThumbnailCache
 from sd_toolkit.features import Feature, FileHash, PixelHash, PerceptualHash, PhotoDNAHash, FeatureStore
+from sd_toolkit.timm_model import TimmModel
 from sd_toolkit.embeddings import TimmEmbedding
-from sd_toolkit.similarity import Relation, Criterion, DEFAULT_CRITERIA, SimilarityGroup, SimilarityResult, SimilarityFinder
+from sd_toolkit.similarity import Relation, Criterion, HASH_CRITERIA, DEFAULT_CRITERIA, SimilarityGroup, SimilarityResult, SimilarityFinder
 from sd_toolkit.autotag import (
     Autotagger,
     AutotaggerConfig,
@@ -124,9 +125,11 @@ __all__ = [
     "PerceptualHash",
     "PhotoDNAHash",
     "FeatureStore",
+    "TimmModel",
     "TimmEmbedding",
     "Relation",
     "Criterion",
+    "HASH_CRITERIA",
     "DEFAULT_CRITERIA",
     "SimilarityGroup",
     "SimilarityResult",

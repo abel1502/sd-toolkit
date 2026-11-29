@@ -9,6 +9,7 @@
 - Add character-to-series inference, either to the autotagger or as a Tags method?
 - Add danbooru tag database knowledge (currently only pixiv aliases, perhaps also category inference and more)
 - Add LLM-powered autotagging for OCR
+  - Consider https://huggingface.co/datasets/patvessel/danbooru-rag-v3 or my own rag based on https://huggingface.co/datasets/kierarkia/danbooru-wiki-2026
 - Automatic tag refinement: pick the subset of a source's tags that applies to a particular image (e.g. a crop of a tagged image, or one image of a multi-image pixiv post, where the post's tags apply to all of them), possibly adding common extras like `cropped, out_of_frame`
 - `TagEditorWidget` UX:
   - Undo and redo
@@ -27,9 +28,9 @@
   - Here or in idofront. In fact, maybe merge idofront into here?
 - Embedding generation with a vision model, then guided clustering (i.e. boolean tag prediction)?
   - Useful for selecting things to tag that are hard to define
-  - Would need a UI widget
   - Use Nvidia Kumo for tag prediction?
-  - Check out DINOv3, WDv3, C-RADIOv4
+  - As I correct some predictions, this allows more accurate predictions elsewhere
+  - Check out C-RADIOv4?
 - CLI
   - Some commands specific to me:
     - `_process_civitai.py`, `_add_metadata.py`

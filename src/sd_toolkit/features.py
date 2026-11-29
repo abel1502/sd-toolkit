@@ -148,6 +148,13 @@ class Feature(ABC):
     
     def compute_batch(self, sources: list[ImageSource]) -> list[np.ndarray | None]:
         return [self.compute(source) for source in sources]
+    
+    def unload(self) -> None:
+        """
+        Frees the resources loaded to compute the feature, if any (e.g. a model). They're loaded again when needed.
+        """
+        
+        pass
 
 
 @define(frozen=True, eq=False)
