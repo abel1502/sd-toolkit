@@ -10,7 +10,7 @@ from loguru import logger
 from PIL import Image
 
 if typing.TYPE_CHECKING:
-    from sd_toolkit.tag_lookup import TagLookup
+    from sd_toolkit.tag_database import DanbooruTagDatabase
     from sd_toolkit.training import Prompt, TrainedModel, LoraType
 
 
@@ -120,8 +120,15 @@ class Config:
             cfg_scale=4.0,
         )
     
+    # TODO: Support loading the database from Hugging Face (by default), and upload ours there (built from an assortment of available datasets)
     @property
-    def pixiv_tag_lookup(self) -> TagLookup:
+    def danbooru_tag_database(self) -> DanbooruTagDatabase:
+        """
+        The knowledge about danbooru tags (categories, aliases, series...), used e.g. by `Tags.infer_categories`.
+        Typically `DanbooruTagDatabase(self.CONFIG_DIR / "data" / "danbooru_tag_database.parquet")`, cached (with
+        `functools.cached_property`), so that the file is only loaded once.
+        """
+        
         self._fail()
     
     @property

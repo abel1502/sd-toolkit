@@ -1,9 +1,7 @@
 import typing
-import pathlib
 
 from attrs import define, field, validators
 from loguru import logger
-from PIL import Image, ImageOps
 
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tag, Tags, tag_category, tag_confidence, tag_origin
@@ -123,7 +121,7 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
         
         # Note: The model pads the image to a square and converts it to BGR itself (see `TimmModel`)
         logits = loaded.model.run(
-            [self._prepare_image(image.path)],
+            [self.load_rgb_image(image.path)],
             amp_dtype=torch.float16 if config.use_amp else None,
         ).logits
         
@@ -244,26 +242,7 @@ class WDv3Autotagger(Autotagger[WDv3AutotaggerConfig]):
             character_indexes,
             rating_indexes,
         )
-    
-    @staticmethod
-    def _prepare_image(path: pathlib.Path) -> Image.Image:
-        with Image.open(path) as opened:
-            image = opened.copy()
-        
-        # Respect EXIF orientation.
-        image = ImageOps.exif_transpose(image)
-        
-        # Convert to RGB, compositing transparency against white.
-        if image.mode not in ("RGB", "RGBA"):
-            image = image.convert("RGBA") if "transparency" in image.info else image.convert("RGB")
-        
-        if image.mode == "RGBA":
-            background = Image.new("RGBA", image.size, (255, 255, 255, 255))
-            image = Image.alpha_composite(background, image).convert("RGB")
-        else:
-            image = image.convert("RGB")
-        
-        return image
+
 
 
 __all__ = [

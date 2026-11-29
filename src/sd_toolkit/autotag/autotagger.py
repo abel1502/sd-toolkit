@@ -1,9 +1,11 @@
 import typing
 import copy
 import inspect
+import pathlib
 from abc import ABC, abstractmethod
 
 from attrs import define
+from PIL import Image, ImageOps
 
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tags
@@ -13,7 +15,7 @@ from sd_toolkit.tags import Tags
 class AutotaggerConfig:
     """
     Base configuration for an autotagger.
-
+    
     Configuration objects are passed to the autotagger on every call rather than
     being bound to the autotagger instance. This makes it possible to use a single
     autotagger object with different models and settings.
@@ -43,6 +45,28 @@ class Autotagger[ConfigT: AutotaggerConfig](ABC):
     """
     
     CONFIG_CLASS: type[ConfigT]
+    
+    @staticmethod
+    def load_rgb_image(path: pathlib.Path) -> Image.Image:
+        """
+        Loads an image as RGB for a model: in its EXIF orientation, with the transparency composited against white.
+        """
+        
+        with Image.open(path) as opened:
+            image = opened.copy()
+        
+        image = ImageOps.exif_transpose(image)
+        
+        if image.mode not in ("RGB", "RGBA"):
+            image = image.convert("RGBA") if "transparency" in image.info else image.convert("RGB")
+        
+        if image.mode == "RGBA":
+            background = Image.new("RGBA", image.size, (255, 255, 255, 255))
+            image = Image.alpha_composite(background, image).convert("RGB")
+        else:
+            image = image.convert("RGB")
+        
+        return image
     
     def __init_subclass__(cls, **kwargs: typing.Any) -> None:
         super().__init_subclass__(**kwargs)

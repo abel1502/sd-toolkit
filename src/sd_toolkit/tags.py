@@ -8,8 +8,6 @@ from attrs import define, field
 from attrs.validators import instance_of, min_len
 from nanotable import Table, SortedUniqueIndex, SortedMultiIndex, ConflictError
 from loguru import logger
-import pandas as pd
-import cachetools
 
 from sd_toolkit.metadata import Metadata, MetadataUpdate, MetadataField
 from sd_toolkit.storage import CBOR_CONVERTER
@@ -17,6 +15,7 @@ from sd_toolkit.hierarchical_tags_format import HierarchicalTagsDict, parse_hier
 if typing.TYPE_CHECKING:
     from sd_toolkit.diff import TagsDiff
     from sd_toolkit.tag_lookup import TagLookup
+    from sd_toolkit.tag_database import DanbooruTagDatabase
 
 
 type TagLike = Tag | str | tuple[str, ...]
@@ -637,28 +636,21 @@ class Tags:
         
         return self
     
-    def discard_implications(self, implications: pd.DataFrame) -> typing.Self:
-        to_remove: set[str] = set()
+    def discard_implications(self, database: DanbooruTagDatabase | None = None) -> typing.Self:
+        """
+        Removes the tags implied by other tags (e.g. `panties` when there's `striped_panties`), whatever their style.
         
+        :param database: Defaults to `Config.get().danbooru_tag_database`.
+        """
+        
+        if database is None:
+            database = self._default_tag_database()
+        
+        implied: set[str] = set()
         for tag in self:
-            to_remove.update(self.tag_implications(tag.tag, implications))
+            implied.update(database.implied(tag.tag))
         
-        self.remove(to_remove, match="tag")
-        
-        return self
-    
-    @classmethod
-    @cachetools.cached(cache=cachetools.LRUCache(maxsize=1024), key=lambda cls, tag, implications: (tag, id(implications)))
-    def tag_implications(cls, tag: str, implications: pd.DataFrame) -> set[str]:
-        if "antecedent_name" not in implications.columns or "consequent_name" not in implications.columns:
-            raise ValueError(f"The implication table must contain `antecedent_name` and `consequent_name` columns, got {implications.columns}.")
-        
-        result = set(implications.pipe(lambda df: df[df["antecedent_name"] == tag]["consequent_name"]))
-        
-        for tag in list(result):
-            result.update(cls.tag_implications(tag, implications))
-        
-        return result
+        return self.filter(lambda tag: database.canonical(tag.tag) not in implied)
     
     _BAD_TAGS_RE: typing.ClassVar[typing.Final[re.Pattern]] = re.compile(
         r"""
@@ -739,7 +731,7 @@ class Tags:
     
     def convert_pixiv_to_booru(
         self,
-        lookup: TagLookup | None = None,
+        lookup: TagLookup | DanbooruTagDatabase | None = None,
         *,
         match_origin: str | re.Pattern | typing.Callable[[Tag], bool] | bool = False,
         missing: typing.Literal["keep", "drop"] = "keep",
@@ -750,9 +742,10 @@ class Tags:
         Translates pixiv tags to their danbooru equivalents.
         
         The actual resolution is delegated to a `TagLookup`. By default, the
-        lookup is taken from the user configuration (`Config.pixiv_tag_lookup`).
+        lookup is taken from the user configuration (`Config.danbooru_tag_database.pixiv_lookup`).
         
-        :param lookup: The tag lookup to use. Defaults to `Config.get().pixiv_tag_lookup`.
+        :param lookup: The tag lookup to use (for a database, its `DanbooruTagDatabase.pixiv_lookup`). Defaults to
+            `Config.get().danbooru_tag_database.pixiv_lookup`.
         :param match_origin: If not `False`, only convert tags whose origin matches
             this pattern/predicate. `True` is shorthand for `r"pixiv"`.
         :param missing: What to do with tags that the lookup doesn't know about:
@@ -766,7 +759,10 @@ class Tags:
         
         if lookup is None:
             from sd_toolkit.config import Config
-            lookup = Config.get().pixiv_tag_lookup
+            lookup = Config.get().danbooru_tag_database.pixiv_lookup
+        elif not callable(lookup):
+            # Note: A `DanbooruTagDatabase` (not imported at runtime, to avoid the import cycle)
+            lookup = lookup.pixiv_lookup
         
         if match_origin is not False:
             if match_origin is True:
@@ -849,7 +845,92 @@ class Tags:
         
         return self
     
-    # TODO: infer_categories
+    @staticmethod
+    def _default_tag_database() -> DanbooruTagDatabase:
+        from sd_toolkit.config import Config
+        
+        return Config.get().danbooru_tag_database
+    
+    def infer_categories(self, database: DanbooruTagDatabase | None = None, *, overwrite: bool = False) -> typing.Self:
+        """
+        Sets the `tag_category` of the tags from the danbooru database.
+        
+        :param database: Defaults to `Config.get().danbooru_tag_database`.
+        :param overwrite: Whether to also replace the categories the tags already have (if the database knows better
+            than `"unknown"`).
+        """
+        
+        if database is None:
+            database = self._default_tag_database()
+        
+        def _infer(tag: Tag) -> Tag:
+            if not overwrite and tag_category.of(tag) != "unknown":
+                return tag
+            category = database.category(tag.tag)
+            return tag.with_metadata(tag_category.set(category)) if category != "unknown" else tag
+        
+        return self.map(_infer)
+    
+    def add_series(
+        self,
+        database: DanbooruTagDatabase | None = None,
+        *,
+        new_origin: str | None = "series_inference",
+    ) -> typing.Self:
+        """
+        Adds the series (copyright tags) of the characters, if they aren't there yet. The characters are recognized by
+        their `tag_category`, or else by the database. The new tags are in the same style as the character's (see
+        `tag_database.styled_like`), next to it in the hierarchy.
+        
+        :param database: Defaults to `Config.get().danbooru_tag_database`.
+        :param new_origin: The origin of the new tags. `None` leaves it unset.
+        """
+        
+        from sd_toolkit.tag_database import styled_like
+        
+        if database is None:
+            database = self._default_tag_database()
+        
+        present = {database.canonical(tag.tag) for tag in self}
+        new: list[Tag] = []
+        for tag in self:
+            category = tag_category.of(tag)
+            if category == "unknown":
+                category = database.category(tag.tag)
+            if category != "character":
+                continue
+            
+            for series in database.series_of(tag.tag):
+                if series in present:
+                    continue
+                present.add(series)
+                new.append(Tag(tag.parent_path + (styled_like(series, tag.tag),)).with_metadata(
+                    tag_category.set("copyright"),
+                    tag_origin.unset() if new_origin is None else tag_origin.set(new_origin),
+                ))
+        
+        return self.add(new)
+    
+    def resolve_aliases(self, database: DanbooruTagDatabase | None = None) -> typing.Self:
+        """
+        Renames the tags that are aliases of other tags (e.g. `cat_ear` -> `cat_ears`), keeping their style.
+        
+        :param database: Defaults to `Config.get().danbooru_tag_database`.
+        """
+        
+        from sd_toolkit.tag_database import normalize_tag_name, styled_like
+        
+        if database is None:
+            database = self._default_tag_database()
+        
+        def _resolve(tag: Tag) -> Tag:
+            canonical = database.canonical(tag.tag)
+            if canonical == normalize_tag_name(tag.tag):
+                return tag
+            return tag.renamed(styled_like(canonical, tag.tag))
+        
+        return self.map(_resolve)
+    
     
     def prefix_artist_tags(self) -> typing.Self:
         return self.map(lambda tag: tag.renamed(f"@{tag.tag}") if tag_category.of(tag) == "artist" else tag)
