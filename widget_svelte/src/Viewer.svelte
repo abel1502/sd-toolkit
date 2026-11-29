@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { untrack } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import { Confetti } from "svelte-confetti";
   import { slide } from "svelte/transition";
@@ -18,7 +18,8 @@
   import type { AnyModel, Experimental } from "./anywidget.svelte";
   import { useTrait, sendMessage, invoke } from "./anywidget.svelte";
   import { Notifier, ActionStatus } from "./notifier.svelte";
-  import type { ImageLoader, DeferredVideo } from "./imageLoader";
+  import { ImageLoader } from "./imageLoader";
+  import type { DeferredVideo } from "./imageLoader";
   import type { Shortcut, ShortcutHelp } from "./hotkeys";
   import type { ImageButton, SwitchImageEvent, ViewerImage, ViewerTraits } from "./types";
   import NavBar from "./NavBar.svelte";
@@ -310,6 +311,10 @@
   ]);
 
   let width: number = $state(0);
+
+  // Note: Lives as long as the widget, so that switching views doesn't refetch the thumbnails
+  const gridLoader = new ImageLoader(untrack(() => experimental), { maxEntries: 600 });
+  onDestroy(() => gridLoader.dispose());
 </script>
 
 
@@ -317,6 +322,7 @@
   {#if grid.value && imageCount.value > 0}
     <GridView
       {experimental}
+      loader={gridLoader}
       class={["resize-y min-h-48 overflow-hidden", areaClass].join(" ")}
       count={imageCount.value}
       marks={imageMarks.value}

@@ -1,15 +1,17 @@
 <script lang="ts">
-  import { onDestroy, untrack } from "svelte";
+  import { untrack } from "svelte";
 
   import type { Experimental } from "./anywidget.svelte";
   import { invoke } from "./anywidget.svelte";
-  import { ImageLoader } from "./imageLoader";
+  import type { ImageLoader } from "./imageLoader";
   import type { GridItem, MarkStyle } from "./types";
   import type { Notice } from "./notifier.svelte";
   import GridCell from "./GridCell.svelte";
 
   interface Props {
     experimental: Experimental;
+    /** For the thumbnails. Owned by the parent, so that the thumbnails stay cached while the grid is hidden. */
+    loader: ImageLoader;
     count: number;
     marks: number[];
     markStyles: (MarkStyle | null)[];
@@ -36,6 +38,7 @@
 
   let {
     experimental,
+    loader,
     count,
     marks,
     markStyles,
@@ -60,9 +63,6 @@
   const MAX_SIZE = 480;
   /** Thumbnails are requested in a few fixed sizes, so that they can be reused (and cached) across cell sizes. */
   const THUMBNAIL_SIZES = [128, 256, 512];
-
-  const loader = new ImageLoader(untrack(() => experimental), { maxEntries: 600 });
-  onDestroy(() => loader.dispose());
 
   let scroller: HTMLDivElement | undefined = $state();
   let width = $state(0);

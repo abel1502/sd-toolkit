@@ -23,6 +23,8 @@ export type ImageRequest = ({ idx: number } | { path: string }) & ImageOptions;
 interface Entry {
   promise: Promise<LoadedImage>;
   url?: string;
+  /** Set once the entry leaves the cache. A URL created after that is revoked right away. */
+  evicted?: boolean;
 }
 
 /**
@@ -72,6 +74,10 @@ export class ImageLoader {
           // Buffers received from the kernel are never shared
           const url = URL.createObjectURL(new Blob([buffer as DataView<ArrayBuffer>], { type: mime }));
           entry.url = url;
+          if (entry.evicted) {
+            // Note: Only happens after `dispose` (pending entries aren't trimmed), so nobody displays it anymore
+            URL.revokeObjectURL(url);
+          }
           return { key, url, mime, deferred: deferred ?? null };
         }),
     };
@@ -79,6 +85,8 @@ export class ImageLoader {
     entry.promise.catch(() => this.#evict(cacheKey, entry));
 
     this.#cache.set(cacheKey, entry);
+    // Note: The entry that just arrived is kept, since it's about to be displayed
+    entry.promise.then(() => this.#trim(entry), () => {});
     this.#trim();
 
     return entry.promise;
@@ -99,15 +107,17 @@ export class ImageLoader {
     if (this.#cache.get(cacheKey) === entry) {
       this.#cache.delete(cacheKey);
     }
+    entry.evicted = true;
     if (entry.url) {
       URL.revokeObjectURL(entry.url);
     }
   }
 
-  #trim() {
-    while (this.#cache.size > this.#maxEntries) {
-      const [cacheKey, entry] = this.#cache.entries().next().value!;
-      this.#evict(cacheKey, entry);
+  #trim(keep?: Entry) {
+    // Note: Pending entries are kept (someone may be waiting for them), so the cache can exceed the limit for a while
+    for (const [cacheKey, entry] of [...this.#cache]) {
+      if (this.#cache.size <= this.#maxEntries) break;
+      if (entry.url && entry !== keep) this.#evict(cacheKey, entry);
     }
   }
 }
