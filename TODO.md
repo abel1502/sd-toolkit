@@ -31,6 +31,8 @@
   - Use Nvidia Kumo for tag prediction?
   - As I correct some predictions, this allows more accurate predictions elsewhere
   - Check out C-RADIOv4?
+- Speed up AI stuff? TensorRT? ONNX?
+- See ToriiGate (finetuned small qwen) for caption generation
 - CLI
   - Some commands specific to me:
     - `_process_civitai.py`, `_add_metadata.py`
