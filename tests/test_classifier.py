@@ -82,6 +82,16 @@ def test_ensemble(image: TaggedImage) -> None:
     assert predictions.tags["general"] == pytest.approx({"1girl": 0.9, "smile": 0.7, "cat": 0.6})
 
 
+def test_calibrated_ensemble(image: TaggedImage) -> None:
+    other = _FakeTagger(names=("smile",), categories=("general",), values=(0.8,))
+    ensemble = EnsembleTagger(members=((_FAKE, 1.0), (other, 1.0)), calibration=(0.4, 0.8))
+    probabilities = ClassifierAutotagger().predict_proba([image], ClassifierAutotaggerConfig(model=ensemble, device="cpu")).iloc[0]
+    # Both members are right at their thresholds for `smile`
+    assert probabilities["smile"] == pytest.approx(0.5) and probabilities["1girl"] > 0.9
+    with pytest.raises(ValueError, match="calibration"):
+        EnsembleTagger(members=((_FAKE, 1.0),), calibration=(0.4, 0.8))
+
+
 def test_unknown_model() -> None:
     with pytest.raises(ValueError, match="Unknown model"):
         ClassifierAutotaggerConfig(model="nope").tagger_model

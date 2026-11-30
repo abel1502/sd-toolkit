@@ -368,6 +368,18 @@ class EnsembleTagger(TaggerModel):
     In addition to the first model's.
     """
     
+    calibration: tuple[float, ...] | None = field(default=None)
+    """
+    If given, the threshold that suits each member best (e.g. 0.15 for PixAI and 0.8 for danbooru-tagger-v1, which are
+    calibrated very differently). Their logits are then shifted so that these thresholds map to 0.5 before being
+    averaged, so 0.5 is the natural threshold of the result.
+    """
+    
+    @calibration.validator
+    def _check_calibration(self, attribute, value: tuple[float, ...] | None) -> None:
+        if value is not None and len(value) != len(self.members):
+            raise ValueError(f"Expected a calibration threshold for each of the {len(self.members)} members, got {len(value)}")
+    
     @typing.override
     def _load_labels(self) -> TaggerLabels:
         categories: dict[str, LabelCategory] = {}
@@ -387,12 +399,22 @@ class EnsembleTagger(TaggerModel):
     
     @typing.override
     def probabilities(self, images: list[Image.Image], *, device: torch.device, use_amp: bool) -> np.ndarray:
+        def logit(p: np.ndarray) -> np.ndarray:
+            p = np.clip(p, 1e-6, 1 - 1e-6)
+            return np.log(p / (1 - p))
+        
         total = np.zeros((len(images), len(self.labels.names)))
         weights = np.zeros(len(self.labels.names))
-        for (model, weight), indexes in zip(self.members, self._indexes):
-            total[:, indexes] += weight * model.probabilities(images, device=device, use_amp=use_amp)
+        for i, ((model, weight), indexes) in enumerate(zip(self.members, self._indexes)):
+            probabilities = model.probabilities(images, device=device, use_amp=use_amp)
+            if self.calibration is not None:
+                probabilities = logit(probabilities) - logit(np.array(self.calibration[i]))
+            total[:, indexes] += weight * probabilities
             weights[indexes] += weight
-        return total / weights
+        result = total / weights
+        if self.calibration is not None:
+            result = 1 / (1 + np.exp(-result))
+        return result
     
     @typing.override
     def unload(self, device: torch.device | None = None) -> None:
@@ -490,6 +512,9 @@ class ClassifierAutotagger(Autotagger[ClassifierAutotaggerConfig]):
       at. 0.38 maximizes its macro-F1, 0.73 its micro-F1.
     - `danbooru_v1_wd_v3`: The mean of both, which its model card reports better than either (and the
       characters of WD).
+    - `pixai_danbooru_v1_wd_v3`: The calibrated mean (see `EnsembleTagger.calibration`) of PixAI (weighted 2x),
+      `danbooru_v1` and WD v3, which did best in our tests (better precision than any of them alone, and PixAI's
+      copyrights and artists). Slow: three models.
     - `pixai`: PixAI's tagger v1.0: a bigger model (at 1008px, slower), with characters, copyrights and artists.
     - `camie`: Camie Tagger v2: a smaller model (at 512px), with 70k tags, including characters, copyrights and
       artists, but less accurate general tags than WD according to its author.
@@ -578,6 +603,15 @@ ClassifierAutotagger.MODELS.update(
 ClassifierAutotagger.MODELS["danbooru_v1_wd_v3"] = EnsembleTagger(
     members=((ClassifierAutotagger.MODELS["danbooru_v1"], 0.5), (ClassifierAutotagger.MODELS["wd_v3"], 0.5)),
     default_thresholds=frozendict(character=0.8),
+)
+ClassifierAutotagger.MODELS["pixai_danbooru_v1_wd_v3"] = EnsembleTagger(
+    members=(
+        (ClassifierAutotagger.MODELS["pixai"], 2.0),
+        (ClassifierAutotagger.MODELS["danbooru_v1"], 1.0),
+        (ClassifierAutotagger.MODELS["wd_v3"], 1.0),
+    ),
+    calibration=(0.15, 0.8, 0.3),
+    default_thresholds=frozendict({category: 0.5 for category in ("general", "character", "copyright", "artist", "meta")}),
 )
 
 
