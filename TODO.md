@@ -8,8 +8,16 @@
 
 - Add character-to-series inference, either to the autotagger or as a Tags method?
 - Add danbooru tag database knowledge (currently only pixiv aliases, perhaps also category inference and more)
-- Add LLM-powered autotagging for OCR
-  - Consider https://huggingface.co/datasets/patvessel/danbooru-rag-v3 or my own rag based on https://huggingface.co/datasets/kierarkia/danbooru-wiki-2026
+- Add LLM-powered autotagging (slow but reliable, likely with thinking and an agentic approach). Usage scenarios:
+  - Taking into account unstructured information: post title and description (they apply to a whole bunch of images, not just one -- maybe feed the whole bunch at once)
+  - Text transcripts (as quoted tags)
+  - Double-checking generated tags with regards to tag descriptions, and maybe samples of other images in the dataset that have the tag (a proper RAG?)
+    - Note: Simple yes/no verification of the classifiers' uncertain tags didn't beat the classifiers alone in the testbed
+  - Tagging characters based on example images
+  - Filtering a set of tags (either ones for a multi-image post, or ones for a crop or edit) to keep only the ones that still apply
+  - Inferring relationships between tagged entities, to be represented with hierarchical tags, or added as non-tag caption context
+  - Correcting common misconceptions identified on a few images (e.g. a female character mistaken for a boy, which is hard to fix automatically with more than 1 character in frame)
+  - Calling out for human intervention in complicated cases
 - Automatic tag refinement: pick the subset of a source's tags that applies to a particular image (e.g. a crop of a tagged image, or one image of a multi-image pixiv post, where the post's tags apply to all of them), possibly adding common extras like `cropped, out_of_frame`
 - `TagEditorWidget` UX:
   - Undo and redo
