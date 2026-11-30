@@ -7,11 +7,17 @@ import attrs
 from attrs import define, field
 from attrs.validators import instance_of, min_len
 from nanotable import Table, SortedUniqueIndex, SortedMultiIndex, ConflictError
-from loguru import logger
 
 from sd_toolkit.metadata import Metadata, MetadataUpdate, MetadataField
 from sd_toolkit.storage import CBOR_CONVERTER
-from sd_toolkit.hierarchical_tags_format import HierarchicalTagsDict, parse_hierarchical_dict, format_hierarchical_dict, TagFormatHook
+from sd_toolkit.hierarchical_tags_format import (
+    SELF_KEY,
+    HierarchicalTagsDict,
+    TagFormatHook,
+    format_hierarchical_dict,
+    normalize_hierarchical_dict,
+    parse_hierarchical_dict,
+)
 if typing.TYPE_CHECKING:
     from sd_toolkit.diff import TagsDiff
     from sd_toolkit.tag_lookup import TagLookup
@@ -27,10 +33,19 @@ def _convert_tag_path(path: tuple[str, ...] | str) -> tuple[str, ...]:
     return path
 
 
+def _validate_tag_path(instance: Tag, attribute: attrs.Attribute, path: tuple[str, ...]) -> None:
+    for part in path:
+        if not isinstance(part, str):
+            raise TypeError(f"Expected the tag path to consist of strings, but got {part!r} in {path!r}")
+        # Note: It has a special meaning in the hierarchical format (see `HierarchicalTagsDict`)
+        if part == SELF_KEY:
+            raise ValueError(f"{SELF_KEY!r} cannot be a tag (in {path!r})")
+
+
 @define(str=False, eq=True, order=False, frozen=True)
 class Tag:
     path: tuple[str, ...] = field(
-        validator=[instance_of(tuple), min_len(1)],
+        validator=[instance_of(tuple), min_len(1), _validate_tag_path],
         converter=_convert_tag_path,
     )
     metadata: Metadata = field(
@@ -64,7 +79,7 @@ class Tag:
         return self.tag
     
     def to_hierarchical_str(self) -> str:
-        return Tags([self]).to_hierarchical_str(orphans="ignore", trailing_comma=False)
+        return Tags([self]).to_hierarchical_str(trailing_comma=False)
     
     def is_flat(self) -> bool:
         return len(self.path) == 1
@@ -211,11 +226,10 @@ class Tags:
         *,
         indent: int | None = None,
         trailing_comma: bool = True,
-        orphans: typing.Literal["allow", "warn", "raise"] = "warn",
         tag_format_hook: TagFormatHook | None = None,
     ) -> str:
         return format_hierarchical_dict(
-            self.to_hierarchical_dict(orphans=orphans),
+            self.to_hierarchical_dict(),
             indent=indent,
             trailing_comma=trailing_comma,
             tag_format_hook=tag_format_hook,
@@ -223,40 +237,31 @@ class Tags:
     
     @classmethod
     def from_hierarchical_dict(cls, tags: HierarchicalTagsDict) -> Tags:
+        """
+        .. Note::
+            Only the tags marked with `SELF_KEY` are included (see `HierarchicalTagsDict`).
+        """
+        
         def _all_paths(prefix: tuple[str, ...], node: HierarchicalTagsDict) -> typing.Generator[tuple[str, ...], None, None]:
             for key, value in node.items():
-                if not isinstance(value, dict):
-                    raise TypeError(f"Expected a HierarchicalTagsDict, but got an element of type {type(value)}")
+                if key == SELF_KEY:
+                    continue
                 
                 new_prefix = prefix + (key,)
-                yield new_prefix
+                if SELF_KEY in value:
+                    yield new_prefix
                 yield from _all_paths(new_prefix, value)
         
-        return cls(_all_paths((), tags))
+        return cls(_all_paths((), normalize_hierarchical_dict(tags)))
     
-    def to_hierarchical_dict(
-        self,
-        *,
-        orphans: typing.Literal["allow", "warn", "raise"] = "warn",
-    ) -> HierarchicalTagsDict:
-        if orphans != "allow":
-            for tag in list(self):
-                if tag.is_flat() or self.has(tag.parent_path):
-                    continue
-                if orphans == "raise":
-                    raise ValueError(f"Tag {tag!r} is orphaned in {self!r} ({tag.parent_path} is missing)")
-                if orphans == "warn":
-                    logger.warning(
-                        f"Tag {tag!r} is orphaned in {self!r}. Adding {tag.parent_path} to compensate. "
-                        f"If you'd like to disable this warning, use orphans=\"allow\" or orphans=\"raise\"."
-                    )
-        
+    def to_hierarchical_dict(self) -> HierarchicalTagsDict:
         result: HierarchicalTagsDict = {}
         
         for tag in self:
             current = result
-            for path in tag.path:
-                current = current.setdefault(path, {})
+            for part in tag.path:
+                current = current.setdefault(part, {})
+            current[SELF_KEY] = {}
         
         return result
     
@@ -282,7 +287,7 @@ class Tags:
         return self.to_hierarchical_str()
     
     def __repr__(self) -> str:
-        return f"Tags.cast({self.to_hierarchical_str(trailing_comma=False, orphans='allow')!r})"
+        return f"Tags.cast({self.to_hierarchical_str(trailing_comma=False)!r})"
     
     def __len__(self) -> int:
         return len(self._tags)

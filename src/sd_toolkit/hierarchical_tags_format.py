@@ -8,6 +8,19 @@ from deepmerge import merge_or_raise as dict_merger
 
 
 type HierarchicalTagsDict = dict[str, HierarchicalTagsDict]
+"""
+Nested tags, where each key is a tag and its value holds its children.
+
+A tag is present only if its children include `SELF_KEY`, which itself always maps to an empty dict
+(``{"foo": {".": {}, "bar": {".": {}}}}`` is ``foo, foo::bar``, while ``{"foo": {"bar": {".": {}}}}`` is just ``foo::bar``,
+and ``{"foo": {}}`` is nothing at all).
+
+In the string form, ``foo::bar`` and ``foo::{ bar, baz }`` only scope their children (without `foo` itself),
+while ``foo { bar, baz }`` also includes `foo`.
+"""
+
+
+SELF_KEY: typing.Final[str] = "."
 
 
 # Note: deliberately doesn't include some characters found in danbooru tags.
@@ -66,17 +79,21 @@ def _define_parser() -> parsy.Parser[str, HierarchicalTagsDict]:
     # Parser
     
     @generate
+    def braced() -> typing.Generator[Parser[list[Token | str], typing.Any], typing.Any, HierarchicalTagsDict]:
+        yield match_item(Token.lbrace, "left brace")
+        result: HierarchicalTagsDict = yield parser
+        yield match_item(Token.rbrace, "right brace")
+        return result
+    
+    @generate
     def tag_with_children() -> typing.Generator[Parser[list[Token | str], typing.Any], typing.Any, HierarchicalTagsDict]:
-        tag: str = yield test_item(lambda x: isinstance(x, str), "tag")
+        tag: str = yield test_item(lambda x: isinstance(x, str) and x != SELF_KEY, f"tag (other than {SELF_KEY!r})")
         
-        children: HierarchicalTagsDict = yield (
-            match_item(Token.scope, "namespace separator")
-            .then(tag_with_children) |
-            match_item(Token.lbrace, "left brace")
-            .then(parser)
-            .skip(match_item(Token.rbrace, "right brace"))
-            .optional({})
-        )
+        children: HierarchicalTagsDict = yield alt(
+            # `foo::bar` and `foo::{ bar }` only scope the children, without `foo` itself
+            match_item(Token.scope, "namespace separator").then(braced | tag_with_children),
+            braced.map(lambda x: {SELF_KEY: {}} | x),
+        ).optional({SELF_KEY: {}})
         
         return {
             tag: children,
@@ -94,9 +111,43 @@ def _define_parser() -> parsy.Parser[str, HierarchicalTagsDict]:
 PARSER: typing.Final[parsy.Parser[str, HierarchicalTagsDict]] = _define_parser()
 
 
+def _children(node: HierarchicalTagsDict) -> HierarchicalTagsDict:
+    return {key: value for key, value in node.items() if key != SELF_KEY}
+
+
+def _is_present(node: HierarchicalTagsDict) -> bool:
+    return SELF_KEY in node
+
+
+def normalize_hierarchical_dict(tags_dict: HierarchicalTagsDict) -> HierarchicalTagsDict:
+    """
+    Validates `tags_dict` and drops the namespaces without any present tags in them (like ``{"foo": {}}``).
+    """
+    
+    if SELF_KEY in tags_dict:
+        raise ValueError(f"{SELF_KEY!r} only makes sense under a tag, not at the top level")
+    
+    result: HierarchicalTagsDict = {}
+    for key, node in tags_dict.items():
+        if not isinstance(key, str):
+            raise TypeError(f"Expected the tags to be strings, but got {key!r}")
+        if not isinstance(node, dict):
+            raise TypeError(f"Expected a HierarchicalTagsDict, but got an element of type {type(node)} under {key!r}")
+        if node.get(SELF_KEY, {}) != {}:
+            raise ValueError(f"{SELF_KEY!r} must map to an empty dict, but got {node[SELF_KEY]!r} under {key!r}")
+        
+        children = normalize_hierarchical_dict(_children(node))
+        if _is_present(node):
+            result[key] = {SELF_KEY: {}} | children
+        elif children:
+            result[key] = children
+    
+    return result
+
+
 def parse_hierarchical_dict(text: str) -> HierarchicalTagsDict:
     try:
-        return PARSER.parse(text)
+        return normalize_hierarchical_dict(PARSER.parse(text))
     except parsy.ParseError as e:
         expected: list[str] = e.expected
         stream: str | list[Token | str] = e.stream
@@ -180,6 +231,8 @@ def format_hierarchical_dict(
     if tag_format_hook is None:
         tag_format_hook = lambda formatted, path, children: formatted
     
+    tags_dict = normalize_hierarchical_dict(tags_dict)
+    
     single_line = indent is None
     
     def quote_key(s: str) -> str:
@@ -191,22 +244,26 @@ def format_hierarchical_dict(
             "\"": '\\"',
         }))}"'
     
+    def format_key(key: str, value: HierarchicalTagsDict, path: tuple[str, ...]) -> str:
+        # Note: The hook is only called for the tags that are present, not for the bare namespaces
+        if not _is_present(value):
+            return quote_key(key)
+        
+        return tag_format_hook(quote_key(key), path, _children(value))
+    
     def flatten_chain(
         key: str,
         value: HierarchicalTagsDict,
         path: tuple[str, ...],
     ) -> tuple[str, HierarchicalTagsDict, tuple[str, ...]]:
         path += (key,)
-        parts = [
-            tag_format_hook(quote_key(key), path, value)
-        ]
+        parts = [format_key(key, value, path)]
         
-        while isinstance(value, dict) and len(value) == 1:
-            (next_key, next_value), = value.items()
+        # Note: `foo::bar` doesn't include `foo`, so only absent tags with a single child can be chained
+        while not _is_present(value) and len(children := _children(value)) == 1:
+            (next_key, next_value), = children.items()
             path += (next_key,)
-            parts.append(
-                tag_format_hook(quote_key(next_key), path, next_value)
-            )
+            parts.append(format_key(next_key, next_value, path))
             value = next_value
         
         key = "::".join(parts)
@@ -222,8 +279,9 @@ def format_hierarchical_dict(
         for key, value in tags_dict.items():
             text, rest, subpath = flatten_chain(key, value, path)
             
-            if rest:
-                text += " " + render_block(rest, level + 1, subpath)
+            if children := _children(rest):
+                # `foo { bar }` is `foo, foo::bar`, while `foo::{ bar, baz }` is just `foo::bar, foo::baz`
+                text += (" " if _is_present(rest) else "::") + render_block(children, level + 1, subpath)
             
             rendered_items.append(text)
         
@@ -258,7 +316,9 @@ def format_hierarchical_dict(
 
 __all__ = [
     "HierarchicalTagsDict",
+    "SELF_KEY",
     "TagFormatHook",
     "format_hierarchical_dict",
+    "normalize_hierarchical_dict",
     "parse_hierarchical_dict",
 ]

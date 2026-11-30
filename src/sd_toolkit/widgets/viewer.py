@@ -462,7 +462,7 @@ class ImageViewerWidget(BaseWidget):
         
         if self._shows_tags:
             self.tags = TagDisplay.of_all(image.tags) if image is not None else []
-            self.tags_text = image.tags.to_hierarchical_str(orphans="allow") if image is not None else ""
+            self.tags_text = image.tags.to_hierarchical_str() if image is not None else ""
         
         self._on_show(image)
     
