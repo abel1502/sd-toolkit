@@ -72,6 +72,25 @@ def test_lookups(database: DanbooruTagDatabase) -> None:
     assert database.info("striped_panties").implies == ("panties",)
     assert database.describe("miku_hatsune_(singer)") == "A character from vocalist series. She has long hair."
     assert database.describe("striped_panties") == "Panties that are striped."
+    assert database.info("long_hair").appearance is None and database.info("long_hair").typical_tags == ()
+
+
+def test_characters(tmp_path: pathlib.Path) -> None:
+    data = pd.DataFrame(dict(
+        name=["miku", "miku_(append)"],
+        category=["character", "character"],
+        character_kind=["character", "skin"],
+        parent=[None, "miku"],
+        typical_tags=[["girl", "twintails"], []],
+        appearance=["A girl with long teal twintails.", None],
+    ))
+    DanbooruTagDatabase.from_dataframe(data).to_parquet(tmp_path / "database.parquet")
+    database = DanbooruTagDatabase(tmp_path / "database.parquet")
+    miku, append = database.info("miku"), database.info("miku_(append)")
+    assert miku.character_kind == "character" and miku.typical_tags == ("girl", "twintails") and miku.appearance.startswith("A girl")
+    assert append.character_kind == "skin" and append.parent == "miku" and append.appearance is None
+    assert database.describe("miku") == "Appearance: A girl with long teal twintails."
+    assert database.describe("miku", appearance=False) is None
 
 
 def test_pixiv_lookup(database: DanbooruTagDatabase) -> None:

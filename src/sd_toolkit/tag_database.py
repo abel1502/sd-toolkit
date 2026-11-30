@@ -92,6 +92,9 @@ def dtext_introduction(text: str) -> str:
     return text[:heading.start()] if heading is not None else text
 
 
+type CharacterKind = typing.Literal["character", "generic_character", "skin", "companion", "alias"]
+
+
 @define(frozen=True)
 class DanbooruTagInfo:
     """
@@ -107,6 +110,10 @@ class DanbooruTagInfo:
     other_names: tuple[str, ...]
     series: tuple[str, ...]
     wiki: str | None
+    character_kind: CharacterKind | None = None
+    parent: str | None = None
+    typical_tags: tuple[str, ...] = ()
+    appearance: str | None = None
     
     @property
     def wiki_text(self) -> str | None:
@@ -125,7 +132,8 @@ class DanbooruTagInfo:
         return dtext_to_text(dtext_introduction(self.wiki)) if self.wiki is not None else None
 
 
-_LIST_COLUMNS: typing.Final[tuple[str, ...]] = ("aliases", "implies", "other_names", "series")
+_LIST_COLUMNS: typing.Final[tuple[str, ...]] = ("aliases", "implies", "other_names", "series", "typical_tags")
+_TEXT_COLUMNS: typing.Final[tuple[str, ...]] = ("wiki", "character_kind", "parent", "appearance")
 
 
 @define(eq=False)
@@ -145,6 +153,13 @@ class DanbooruTagDatabase:
       normalized). Several tags may share a name.
     - `series` (list of str): For characters, the copyright tags of their series.
     - `wiki` (str or null): The wiki page, in danbooru's markup (DText).
+    - `character_kind` (str or null): For characters, one of `CharacterKind`: a `"character"` proper, a
+      `"generic_character"` (e.g. a player character with variants), a `"skin"` (an outfit or form of the character
+      `parent`), a `"companion"` (of `parent`) or an `"alias"` (another tag for `parent`).
+    - `parent` (str or null): See `character_kind`.
+    - `typical_tags` (list of str): For characters, the tags that usually come with them (their usual looks, series
+      and so on). May include tags that aren't on danbooru, like `girl`.
+    - `appearance` (str or null): For characters, a description of what they look like in plain text.
     
     The optional columns can be missing. The tag names may be given to the methods in any style (e.g.
     `"hatsune_miku"` or `"Hatsune Miku"`, see `normalize_tag_name`), while the results are in the danbooru form. The
@@ -189,8 +204,9 @@ class DanbooruTagDatabase:
         for column in _LIST_COLUMNS:
             if column not in data.columns:
                 data[column] = [()] * len(data)
-        if "wiki" not in data.columns:
-            data["wiki"] = None
+        for column in _TEXT_COLUMNS:
+            if column not in data.columns:
+                data[column] = None
         return data.reset_index(drop=True)
     
     @property
@@ -258,14 +274,13 @@ class DanbooruTagDatabase:
         if row is None:
             return None
         data = self.data
-        wiki = data["wiki"].iloc[row]
         return DanbooruTagInfo(
             name=data["name"].iloc[row],
             category=data["category"].iloc[row],
             post_count=int(data["post_count"].iloc[row]),
             deprecated=bool(data["deprecated"].iloc[row]),
             **{column: tuple(data[column].iloc[row]) if data[column].iloc[row] is not None else () for column in _LIST_COLUMNS},
-            wiki=wiki if isinstance(wiki, str) else None,
+            **{column: value if isinstance(value := data[column].iloc[row], str) else None for column in _TEXT_COLUMNS},
         )
     
     def __contains__(self, tag: str) -> bool:
@@ -332,23 +347,30 @@ class DanbooruTagDatabase:
         series = self.data["series"].iloc[row]
         return list(series) if series is not None else []
     
-    def describe(self, tag: str, *, max_length: int | None = 400) -> str | None:
+    def describe(self, tag: str, *, max_length: int | None = 400, appearance: bool = True) -> str | None:
         """
         A short description of the tag in plain text (the introduction of its wiki page, cut after a sentence if it's
         longer than `max_length` characters), e.g. to explain the tags to an LLM.
         
-        :returns: `None` if the tag has no wiki page, or the page has no introduction.
+        :param appearance: Whether to add the character's `appearance` (cut the same way), since the wiki pages of the
+            characters rarely say what they look like.
+        :returns: `None` if the tag has neither a wiki page (with an introduction) nor an appearance.
         """
         
+        def cut(text: str) -> str:
+            if max_length is not None and len(text) > max_length:
+                text = text[:max_length]
+                end = max(text.rfind(". "), text.rfind(".\n"), text.rfind("\n\n"))
+                text = text[:end + 1] if end > max_length // 3 else text.rstrip() + "…"
+            return text.strip()
+        
         info = self.info(tag)
-        summary = info.wiki_summary if info is not None else None
-        if not summary:
+        if info is None:
             return None
-        if max_length is not None and len(summary) > max_length:
-            cut = summary[:max_length]
-            end = max(cut.rfind(". "), cut.rfind(".\n"), cut.rfind("\n\n"))
-            summary = (cut[:end + 1] if end > max_length // 3 else cut.rstrip() + "…").strip()
-        return summary or None
+        parts = [cut(info.wiki_summary or "")]
+        if appearance and info.appearance:
+            parts.append(f"Appearance: {cut(info.appearance)}")
+        return " ".join(filter(None, parts)) or None
     
     @functools.cached_property
     def pixiv_lookup(self) -> TagLookup:
@@ -443,6 +465,7 @@ __all__ = [
     "styled_like",
     "dtext_to_text",
     "dtext_introduction",
+    "CharacterKind",
     "DanbooruTagInfo",
     "DanbooruTagDatabase",
 ]
