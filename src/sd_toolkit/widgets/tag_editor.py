@@ -37,44 +37,26 @@ class TagEdit:
                 tags.add(tag)
 
 
-@define(init=False)
-class TagEdits:
+@define
+class SavedTagEdits:
     """
-    Manual tag edits: for each edited image, its tags before and after editing.
+    The edits made in a `TagEditorWidget`: for each edited image, its tags before and after editing.
     
-    Unlike `SavedChoices` (which only concerns a known set of tags), this can describe arbitrary
+    Unlike `SavedTagReview` (which only concerns a known set of tags), this can describe arbitrary
     changes, so it can't be reapplied unconditionally. By default, an edit is only reapplied if the
     image's tags are still exactly as they were before editing.
-    
-    If created with a path, every change is saved to it immediately. This makes it possible to
-    re-run a notebook non-interactively: `TagEdits(path).apply(dataset)`.
     """
     
-    path: pathlib.Path | None
     _edits: dict[pathlib.Path, TagEdit] = field(factory=dict)
     
-    def __init__(self, path: pathlib.Path | str | None = None):
-        """
-        :param path: The file to load the edits from and save them to. Doesn't have to exist.
-        """
-        
-        if isinstance(path, str):
-            path = pathlib.Path(path)
-        
-        edits: dict[pathlib.Path, TagEdit] = {}
-        if path is not None and path.is_file():
-            edits = load(dict[pathlib.Path, TagEdit], path)
-        
-        self.__attrs_init__(
-            path=path,
-            edits=edits,
-        )
+    @classmethod
+    def load_or_create(cls, path: pathlib.Path | str) -> SavedTagEdits:
+        path = pathlib.Path(path)
+        # Note: Saved as a plain dict, for compatibility with the files saved before this class existed
+        return cls(load(dict[pathlib.Path, TagEdit], path)) if path.is_file() else cls()
     
-    def save(self) -> None:
-        if self.path is None:
-            return
-        
-        save(self._edits, self.path, as_type=dict[pathlib.Path, TagEdit], overwrite=True)
+    def save(self, path: pathlib.Path | str) -> None:
+        save(self._edits, path, as_type=dict[pathlib.Path, TagEdit], overwrite=True)
     
     def get(self, image: TaggedImage) -> TagEdit | None:
         return self._edits.get(image.path)
@@ -89,16 +71,10 @@ class TagEdits:
         """
         
         if image.tags == initial:
-            if self._edits.pop(image.path, None) is not None:
-                self.save()
+            self._edits.pop(image.path, None)
             return
         
         self._edits[image.path] = TagEdit(initial=initial.clone(), final=image.tags.clone())
-        self.save()
-    
-    def forget(self, image: TaggedImage) -> None:
-        if self._edits.pop(image.path, None) is not None:
-            self.save()
     
     def apply_one(self, image: TaggedImage, *, on_mismatch: OnMismatch = "skip") -> bool:
         """
@@ -235,7 +211,8 @@ class TagEditorWidget(ImageViewerWidget):
     )
     error: str = traitlets.Unicode("").tag(sync=True)
     
-    _edits: TagEdits
+    _saved: SavedTagEdits
+    _saved_path: pathlib.Path | None
     _originals: dict[pathlib.Path, Tags]
     _conflicts: set[pathlib.Path]
     _on_mismatch: OnMismatch
@@ -262,7 +239,7 @@ class TagEditorWidget(ImageViewerWidget):
         :param saved_edits: The path to a file where the edits will be saved to and restored from.
             Highly recommended, since it allows re-running the widget fully automatically.
         :param on_mismatch: What to do with saved edits for images whose tags have changed since editing.
-            See `TagEdits.apply_one`. Images whose edits were skipped are marked as conflicts.
+            See `SavedTagEdits.apply_one`. Images whose edits were skipped are marked as conflicts.
         :param actions: Programmable buttons. A mapping is interpreted as labels to functions.
         :param make_tag: Converts the tags entered by the user into the tags that are actually added
             (e.g. to attach metadata). Defaults to `default_make_tag`.
@@ -283,7 +260,8 @@ class TagEditorWidget(ImageViewerWidget):
             if action.hotkey is not None and not (len(action.hotkey) == 1 and action.hotkey.isalnum()):
                 raise ValueError(f"Hotkey must be a single number or letter key, got {action.hotkey!r}")
         
-        self._edits = TagEdits(saved_edits)
+        self._saved_path = pathlib.Path(saved_edits) if saved_edits is not None else None
+        self._saved = SavedTagEdits.load_or_create(self._saved_path) if self._saved_path is not None else SavedTagEdits()
         self._on_mismatch = on_mismatch
         self._originals = {}
         self._conflicts = set()
@@ -312,10 +290,6 @@ class TagEditorWidget(ImageViewerWidget):
                 MarkStyle("Saved edits not applied", "#ea580c"),
             ],
         )
-    
-    @property
-    def edits(self) -> TagEdits:
-        return self._edits
     
     messages: typing.ClassVar[Messages] = Messages()
     messages.register_messages(dict(
@@ -382,8 +356,13 @@ class TagEditorWidget(ImageViewerWidget):
         image.tags = self._originals[image.path].clone()
         self._after_edit(image)
     
+    def _save(self) -> None:
+        if self._saved_path is not None:
+            self._saved.save(self._saved_path)
+    
     def _after_edit(self, image: TaggedImage) -> None:
-        self._edits.record(image, self._originals[image.path])
+        self._saved.record(image, self._originals[image.path])
+        self._save()
         self._conflicts.discard(image.path)
         
         with self.hold_sync():
@@ -398,7 +377,7 @@ class TagEditorWidget(ImageViewerWidget):
         
         self._conflicts.update(
             image.path
-            for image in self._edits.apply(images, on_mismatch=self._on_mismatch)
+            for image in self._saved.apply(images, on_mismatch=self._on_mismatch)
         )
     
     @typing.override
@@ -409,12 +388,10 @@ class TagEditorWidget(ImageViewerWidget):
     def _mark(self, image: TaggedImage) -> int:
         if image.path in self._conflicts:
             return 2
-        return int(self._edits.has(image))
+        return int(self._saved.has(image))
 
 
 __all__ = [
-    "TagEdit",
-    "TagEdits",
     "QuickAction",
     "default_make_tag",
     "TagEditorWidget",

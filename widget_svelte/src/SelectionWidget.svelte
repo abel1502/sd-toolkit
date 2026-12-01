@@ -2,6 +2,7 @@
   import IconCircleCheck from "@lucide/svelte/icons/circle-check";
   import IconCircleX from "@lucide/svelte/icons/circle-x";
   import IconRotateCCW from "@lucide/svelte/icons/rotate-ccw";
+  import IconLock from "@lucide/svelte/icons/lock";
   import { onDestroy, untrack } from "svelte";
   import type { WidgetProps } from "./anywidget.svelte";
   import { useTrait, sendMessage } from "./anywidget.svelte";
@@ -10,10 +11,13 @@
   import type { ViewerTraits } from "./types";
   import Viewer from "./Viewer.svelte";
   import Toggle from "./Toggle.svelte";
+  import Button from "./Button.svelte";
+  import { TwoStepConfirm } from "./confirm.svelte";
   import TagsSection from "./TagsSection.svelte";
 
   type Traits = ViewerTraits & {
     choice: boolean | null;
+    /** The default choice for the current image. */
     default_choice: boolean;
     auto_advance: boolean;
   };
@@ -39,6 +43,9 @@
     sendMessage(model, "set_choice", { choice: value, idx });
   }
 
+  // Marks: 1 is selected, 2 is rejected, 3 and 4 are selected and rejected by default (see `SelectionWidget._mark`)
+  let undecided = $derived(marks.value.filter(mark => mark == 3 || mark == 4).length);
+
   /** Shift+click toggles the image, Alt+click resets it to the default. */
   function gridAction(idx: number, event: MouseEvent): boolean {
     if (event.altKey) {
@@ -46,13 +53,19 @@
       return true;
     }
     if (event.shiftKey) {
-      // Marks: 1 is selected, 2 is rejected (see `SelectionWidget._mark`)
       const mark = marks.value[idx] ?? 0;
-      const selected = mark == 0 ? defaultChoice.value : mark == 1;
-      setChoice(!selected, idx);
+      setChoice(!(mark == 1 || mark == 3), idx);
       return true;
     }
     return false;
+  }
+
+  const confirmLockIn = new TwoStepConfirm<true>();
+
+  /** Makes the default choices explicit. Needs to be requested twice in a row. */
+  function lockIn() {
+    if (undecided == 0 || !confirmLockIn.request(true)) return;
+    sendMessage(model, "lock_in", {});
   }
 
   // S/D are next to each other on the home row, so they're easy to reach with the left hand
@@ -81,7 +94,9 @@
     { keys: [["S"], ["Y"]], text: "select" },
     { keys: [["D"], ["N"]], text: "reject" },
     { keys: [["A"], ["Backspace"]], text: "reset to default" },
-]}
+  ]}
+  globalShortcuts={[{ code: "KeyL", modifiers: ["shift"], callback: lockIn }]}
+  globalHelp={[{ keys: [["Shift", "L"]], text: "lock in the defaults (twice)" }]}
 >
   {#snippet side()}
     <div class="flex flex-row gap-3">
@@ -127,7 +142,24 @@
     </Toggle>
 
     <TagsSection tags={tags.value} tagsText={tagsText.value} />
-{/snippet}
+  {/snippet}
+
+  {#snippet bar()}
+    <Button
+      size="sm"
+      class="shrink-0"
+      variant={confirmLockIn.pending ? "confirm-danger" : "default"}
+      icon={IconLock}
+      disabled={undecided == 0}
+      title={
+        `Make the default choices of the ${undecided} image${undecided == 1 ? "" : "s"} without an explicit choice ` +
+        "explicit, so that they're kept as they are and skipped like reviewed images (Shift+L twice)"
+      }
+      onclick={lockIn}
+    >
+      {confirmLockIn.pending ? "Sure?" : `Lock in ${undecided} default${undecided == 1 ? "" : "s"}`}
+    </Button>
+  {/snippet}
 </Viewer>
 
 <style lang="postcss">

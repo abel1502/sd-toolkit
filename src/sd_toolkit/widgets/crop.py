@@ -76,6 +76,8 @@ class SavedCrops:
     """
     The crop boxes made in a `CropWidget`, so that the crops can be added back to the dataset (and re-created,
     if their files are deleted).
+    
+    Note: this class is also used in `Dataset.prune_new_images` directly
     """
     
     # image path -> crop boxes
@@ -337,7 +339,6 @@ class CropWidget(NewImagesWidget):
 __all__ = [
     "CropSize",
     "CropSizeLike",
-    "SavedCrops",
     "DEFAULT_CROP_SIZES",
     "CropWidget",
 ]

@@ -357,6 +357,5 @@ class MaskWidget(ImageViewerWidget):
 
 
 __all__ = [
-    "SavedMasks",
     "MaskWidget",
 ]

@@ -67,7 +67,7 @@
     const count = Math.max(1, totalImages);
     for (let i = 0; i < marks.length; i++) {
       const style = markStyles[marks[i]];
-      if (!style) continue;
+      if (!style || style.dashed) continue;
 
       ctx.fillStyle = style.color;
       const x0 = Math.floor(i / count * width);
@@ -79,7 +79,7 @@
   let markCounts = $derived.by(() => {
     const counts = new Map<number, number>();
     for (const mark of marks) {
-      if (mark != 0) counts.set(mark, (counts.get(mark) ?? 0) + 1);
+      if (mark != 0 && !markStyles[mark]?.dashed) counts.set(mark, (counts.get(mark) ?? 0) + 1);
     }
     return [...counts.entries()].sort(([a], [b]) => a - b);
   });

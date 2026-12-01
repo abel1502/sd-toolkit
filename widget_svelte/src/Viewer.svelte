@@ -56,6 +56,11 @@
      */
     gridAction?: (idx: number, event: MouseEvent) => boolean;
     gridHelp?: ShortcutHelp[];
+    /** Shortcuts that don't depend on the current image, so they also work in the grid view. */
+    globalShortcuts?: Shortcut[];
+    globalHelp?: ShortcutHelp[];
+    /** Extra controls in the bottom bar, shown in both views (e.g. for actions on all the images). */
+    bar?: Snippet;
   };
 
   let {
@@ -74,6 +79,9 @@
     loadImage = true,
     gridAction,
     gridHelp = [],
+    globalShortcuts = [],
+    globalHelp = [],
+    bar,
   }: Props = $props();
 
   // The model mustn't ever change, so we get rid of reactivity here.
@@ -88,14 +96,16 @@
   const markStyles = useTrait(_model, "mark_styles");
   const hasDoneScreen = useTrait(_model, "has_done_screen");
   const saveUnchanged = useTrait(_model, "save_unchanged");
-  const unmarkedStyle = useTrait(_model, "unmarked_style");
   const grid = useTrait(_model, "grid");
   const gridSize = useTrait(_model, "grid_size");
   const gridVersion = useTrait(_model, "grid_version");
 
   let maxIdx = $derived(hasDoneScreen.value ? imageCount.value : Math.max(0, imageCount.value - 1));
   let isDone = $derived(hasDoneScreen.value && imageIdx.value >= imageCount.value);
-  let badge = $derived(markStyles.value[imageMarks.value[imageIdx.value] ?? 0] ?? null);
+  let badge = $derived.by(() => {
+    const style = markStyles.value[imageMarks.value[imageIdx.value] ?? 0] ?? null;
+    return style?.dashed ? null : style;
+  });
 
   let imageUrl: string | null = $state(null);
   let imageMime: string = $state("");
@@ -289,6 +299,7 @@
     { code: "ArrowUp", callback: () => moveGridCursor(-gridColumns), repeat: true },
     { code: "Enter", callback: () => openFromGrid(gridCursor) },
     { code: "KeyG", modifiers: ["shift"], callback: () => { grid.value = false; } },
+    ...globalShortcuts,
   ] : [
     ...shortcuts,
     { code: "Space", callback: nextImage },
@@ -296,17 +307,20 @@
     { code: "Space", modifiers: ["shift"], callback: prevImage },
     { code: "ArrowLeft", callback: prevImage },
     { code: "KeyG", modifiers: ["shift"], callback: showGrid },
+    ...globalShortcuts,
   ]);
 
   let allHelp: ShortcutHelp[] = $derived(grid.value ? [
     { keys: [["←"], ["→"], ["↑"], ["↓"]], text: "move" },
     { keys: [["Enter"], ["Click"]], text: "open the image" },
     ...gridHelp,
+    ...globalHelp,
     { keys: [["Shift", "G"]], text: "back to the current image" },
   ] : [
     { keys: [["Space"], ["→"]], text: "next image" },
     { keys: [["Shift", "Space"], ["←"]], text: "previous image" },
     ...help,
+    ...globalHelp,
     { keys: [["Shift", "G"]], text: "grid view" },
   ]);
 
@@ -327,7 +341,6 @@
       count={imageCount.value}
       marks={imageMarks.value}
       markStyles={markStyles.value}
-      unmarkedStyle={unmarkedStyle.value}
       version={gridVersion.value}
       bind:size={gridSize.value}
       cursor={gridCursor}
@@ -396,6 +409,7 @@
   {/if}
 
   <HotkeyBar class="mt-4" shortcuts={allShortcuts} help={allHelp}>
+    {@render bar?.()}
     {#if imageCount.value > 0}
       <button
         class="shrink-0 flex flex-row items-center gap-1.5 px-2 py-0.5 border rounded text-gray-700 hover:bg-gray-50"

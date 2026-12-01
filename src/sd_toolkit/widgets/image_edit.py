@@ -18,6 +18,8 @@ from sd_toolkit.widgets.new_images import NewImagesWidget
 class SavedEdits:
     """
     The edited copies made in an `ImageEditWidget`, so that they can be added back to the dataset.
+    
+    Note: this class is also used in `Dataset.prune_new_images` directly
     """
     
     # image path -> the paths of the copies made from it
@@ -256,6 +258,5 @@ class ImageEditWidget(NewImagesWidget):
 
 
 __all__ = [
-    "SavedEdits",
     "ImageEditWidget",
 ]

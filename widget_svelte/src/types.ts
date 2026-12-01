@@ -31,6 +31,8 @@ export interface InfoItem {
 export interface MarkStyle {
   label: string;
   color: string;
+  /** A tentative status: outlined dashed in the grid, not shown on the navigation bar or as the badge. */
+  dashed: boolean;
 };
 
 export interface ImageButton {
@@ -68,7 +70,6 @@ export interface ViewerTraits {
   has_done_screen: boolean;
   /** `null` if the widget doesn't have the switch. */
   save_unchanged: boolean | null;
-  unmarked_style: MarkStyle | null;
   grid: boolean;
   grid_size: number;
   grid_version: number;

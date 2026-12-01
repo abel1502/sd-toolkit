@@ -14,13 +14,11 @@
     thumbnailSize: number;
     size: number;
     mark: MarkStyle | null;
-    /** Whether `mark` is the style of the unmarked images (drawn dashed). */
-    unmarked: boolean;
     current: boolean;
     onclick: (event: MouseEvent) => void;
   };
 
-  let { loader, idx, item, thumbnailSize, size, mark, unmarked, current, onclick }: Props = $props();
+  let { loader, idx, item, thumbnailSize, size, mark, current, onclick }: Props = $props();
 
   let url: string | null = $state(null);
   let error: string | null = $state(null);
@@ -61,7 +59,7 @@
     class="relative grid place-items-center bg-gray-100 rounded-md overflow-hidden ring-1 ring-gray-300 group-hover:ring-gray-500"
     style:width="{size}px"
     style:height="{size}px"
-    style:outline={mark ? `3px ${unmarked ? "dashed" : "solid"} ${mark.color}` : undefined}
+    style:outline={mark ? `3px ${mark.dashed ? "dashed" : "solid"} ${mark.color}` : undefined}
     style:outline-offset="1px"
   >
     {#if url}

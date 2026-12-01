@@ -15,8 +15,6 @@
     count: number;
     marks: number[];
     markStyles: (MarkStyle | null)[];
-    /** Outlines the unmarked images (dashed). */
-    unmarkedStyle: MarkStyle | null;
     /** A change reloads the items (see `grid_version` on the Python side). */
     version: number;
     /** The cell size in CSS pixels. Adjustable with a slider. */
@@ -42,7 +40,6 @@
     count,
     marks,
     markStyles,
-    unmarkedStyle,
     version,
     size = $bindable(),
     cursor,
@@ -229,8 +226,7 @@
             item={items[idx]}
             {thumbnailSize}
             {size}
-            mark={mark ?? unmarkedStyle}
-            unmarked={mark === null}
+            {mark}
             current={idx == cursor}
             onclick={(event) => onclick(idx, event)}
           />
@@ -245,12 +241,12 @@
     </span>
     <span class="flex flex-wrap gap-3 text-xs">
       {#each markCounts as [mark, markCount] (mark)}
-        {@const style = mark == 0 ? unmarkedStyle : markStyles[mark]}
+        {@const style = markStyles[mark]}
         {#if style}
           <span class="flex items-center gap-1">
             <span
               class="inline-block w-2.5 h-2.5 rounded-sm"
-              style:border="2px {mark == 0 ? "dashed" : "solid"} {style.color}"
+              style:border="2px {style.dashed ? "dashed" : "solid"} {style.color}"
             ></span>
             {style.label}: {markCount}
           </span>

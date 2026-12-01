@@ -21,6 +21,8 @@ class SavedFrames:
     """
     The frames extracted in a `FrameExtractWidget`, so that they can be added back to the dataset (and re-extracted,
     if their files are deleted).
+    
+    Note: this class is also used in `Dataset.prune_new_images` directly
     """
     
     # image path -> frame indices
@@ -282,6 +284,5 @@ class FrameExtractWidget(NewImagesWidget):
 
 
 __all__ = [
-    "SavedFrames",
     "FrameExtractWidget",
 ]

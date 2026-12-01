@@ -46,6 +46,11 @@ class MarkStyle:
     """
     A CSS color.
     """
+    dashed: bool = False
+    """
+    Outlines the images with a dashed line in the grid view, for tentative statuses (e.g. the default choice in
+    `SelectionWidget`). They aren't shown on the navigation bar or as the badge of the current image.
+    """
 
 
 @define
@@ -269,14 +274,6 @@ class ImageViewerWidget(BaseWidget):
     Index 0 is the "no mark" style, and is usually `None`.
     """
     has_done_screen: bool = traitlets.Bool(False).tag(sync=True)
-    unmarked_style: MarkStyle | None = traitlets.Any(None).tag(
-        sync=True,
-        **use_cattrs(MarkStyle | None),
-    )
-    """
-    If set, the unmarked images are outlined with a dashed line of this style in the grid view
-    (e.g. to show the default choice in `SelectionWidget`).
-    """
     grid_version: int = traitlets.Int(0).tag(sync=True)
     """
     Incremented whenever the images in the grid view may have changed (see `refresh`).
