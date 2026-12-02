@@ -12,7 +12,7 @@ from .classifier import (
     EnsembleTagger,
 )
 from .llm import LLMTagger, LLMTaggerConfig, TagVerdict, TextItem
-from .tag_prediction import TagPredictor, TagPredictorConfig
+from .correction import CorrectedTag, TagLabel, TagCorrectionReport, TagModel, TagCorrector
 
 __all__ = [
     "Autotagger",
@@ -32,6 +32,9 @@ __all__ = [
     "LLMTaggerConfig",
     "TagVerdict",
     "TextItem",
-    "TagPredictor",
-    "TagPredictorConfig",
+    "CorrectedTag",
+    "TagLabel",
+    "TagCorrectionReport",
+    "TagModel",
+    "TagCorrector",
 ]

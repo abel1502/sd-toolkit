@@ -41,9 +41,11 @@ class ImageSource:
     FRAME_SIZE: typing.ClassVar[int] = 512
     
     image: TaggedImage
+    _frames: dict[int, Image.Image]
     
     def __init__(self, image: TaggedImage):
         self.image = image
+        self._frames = {}
     
     @property
     def path(self) -> pathlib.Path:
@@ -68,10 +70,9 @@ class ImageSource:
         return result
     
     @functools.cached_property
-    def frame(self) -> Image.Image:
+    def _full_frame(self) -> Image.Image:
         """
-        A representative frame (the middle one for animated files) as RGB composited over white, downscaled to
-        fit into `FRAME_SIZE`. This is what the perceptual features and the embeddings are computed from.
+        The representative frame in full size, as RGB composited over white.
         """
         
         if self.is_still:
@@ -81,18 +82,45 @@ class ImageSource:
             result = media.read_frame(self.path, media.frame_count(self.path) // 2)
         
         if result.mode == "RGBA":
-            result = Image.alpha_composite(Image.new("RGBA", result.size, (255, 255, 255, 255)), result).convert("RGB")
-        else:
-            result = result.convert("RGB")
-        result.thumbnail((self.FRAME_SIZE, self.FRAME_SIZE), Image.Resampling.BILINEAR)
+            return Image.alpha_composite(Image.new("RGBA", result.size, (255, 255, 255, 255)), result).convert("RGB")
+        return result.convert("RGB")
+    
+    @property
+    def frame(self) -> Image.Image:
+        """
+        A representative frame (the middle one for animated files) as RGB composited over white, downscaled to
+        fit into `FRAME_SIZE`. This is what the perceptual features and the embeddings are computed from.
+        """
+        
+        return self.frame_of(self.FRAME_SIZE)
+    
+    def frame_of(self, size: int) -> Image.Image:
+        """
+        Like `frame`, but downscaled to fit into `size` instead (see `Feature.frame_size`).
+        """
+        
+        result = self._frames.get(size)
+        if result is None:
+            # Note: `convert` makes a copy, which `thumbnail` then resizes in place
+            result = self._full_frame.convert("RGB")
+            result.thumbnail((size, size), Image.Resampling.BILINEAR)
+            self._frames[size] = result
         return result
+    
+    def has_frame(self, size: int) -> bool:
+        """
+        Whether the frame of this size was decoded already.
+        """
+        
+        return size in self._frames
     
     def release_pixels(self) -> None:
         """
-        Frees the full-size image (keeping `frame`, if it was computed already).
+        Frees the full-size image (keeping the downscaled frames computed so far).
         """
         
         self.__dict__.pop("pixels", None)
+        self.__dict__.pop("_full_frame", None)
 
 
 class Feature(ABC):
@@ -104,7 +132,9 @@ class Feature(ABC):
     Subclasses defined with attrs need `eq=False`, so that they keep this identity.
     
     Features are computed for one image at a time (in parallel threads). Override `compute_batch` and set
-    `batch_size` instead for features that are much faster in batches (e.g. models running on a GPU).
+    `batch_size` instead for features that are much faster in batches (e.g. models running on a GPU). Batched
+    features that come out of the same computation (e.g. the embeddings and the logits of a model) can also be
+    computed together, see `joint_key`.
     """
     
     metric: typing.ClassVar[Metric]
@@ -129,6 +159,32 @@ class Feature(ABC):
         """
         
         return self.name
+    
+    @property
+    def frame_size(self) -> int:
+        """
+        The size of the frame that the batched features are computed from (see `ImageSource.frame_of`), e.g. for
+        models with inputs larger than `ImageSource.FRAME_SIZE`.
+        """
+        
+        return ImageSource.FRAME_SIZE
+    
+    @property
+    def joint_key(self) -> typing.Hashable | None:
+        """
+        The batched features with the same key (other than `None`) are computed together, by the `compute_joint` of
+        one of them, when they're computed by the same `FeatureStore.compute` call. They must have the same
+        `batch_size` and `frame_size`.
+        """
+        
+        return None
+    
+    def compute_joint(self, features: list[Feature], sources: list[ImageSource]) -> dict[Feature, list[np.ndarray | None]]:
+        """
+        Computes `features` (which share this feature's `joint_key`) for the sources, at once.
+        """
+        
+        return {feature: feature.compute_batch(sources) for feature in features}
     
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Feature):
@@ -409,13 +465,14 @@ class FeatureStore:
                     values[feature] = feature.compute(source)
                 except Exception as e:
                     logger.warning(f"Failed to compute the {feature.label} of {source.path}: {type(e).__name__}: {e}")
-            if any(feature.batch_size is not None for feature in missing[idx]):
+            for size in {feature.frame_size for feature in missing[idx] if feature.batch_size is not None}:
                 try:
                     # Decoded here, in parallel, rather than in the main thread
-                    source.frame
+                    source.frame_of(size)
                 except Exception as e:
                     logger.warning(f"Failed to read {source.path}: {type(e).__name__}: {e}")
-            # Note: Only the downscaled frame is kept until the batched features are computed
+                    break
+            # Note: Only the downscaled frames are kept until the batched features are computed
             source.release_pixels()
             return source, values
         
@@ -425,6 +482,10 @@ class FeatureStore:
         for idx in todo:
             indices_by_key.setdefault(keys[idx], []).append(idx)
         batched = [feature for feature in features if feature.batch_size is not None]
+        # The features computed together (see `Feature.joint_key`)
+        groups: dict[typing.Hashable, list[Feature]] = {}
+        for feature in batched:
+            groups.setdefault(feature if feature.joint_key is None else ("joint", feature.joint_key), []).append(feature)
         chunk_size = max([64, *(feature.batch_size for feature in batched)])
         chunks = [todo[start:start + chunk_size] for start in range(0, len(todo), chunk_size)]
         bar = iter(progressbar([images[idx] for idx in todo]))
@@ -443,20 +504,27 @@ class FeatureStore:
                     for feature, value in values.items():
                         computed[feature].append((keys[idx], value))
                 
-                for feature in batched:
+                for group in groups.values():
+                    lead = group[0]
+                    assert lead.batch_size is not None
                     positions = [
                         pos for pos, idx in enumerate(chunk)
-                        if feature in missing[idx] and "frame" in prepared[pos][0].__dict__
+                        if any(feature in missing[idx] for feature in group) and prepared[pos][0].has_frame(lead.frame_size)
                     ]
-                    for start in range(0, len(positions), feature.batch_size):
-                        part = positions[start:start + feature.batch_size]
+                    for start in range(0, len(positions), lead.batch_size):
+                        part = positions[start:start + lead.batch_size]
+                        sources = [prepared[pos][0] for pos in part]
                         try:
-                            values = feature.compute_batch([prepared[pos][0] for pos in part])
+                            values = lead.compute_joint(group, sources) if len(group) > 1 else {lead: lead.compute_batch(sources)}
                         except Exception as e:
-                            logger.opt(exception=True).warning(f"Failed to compute the {feature.label} of {len(part)} images: {type(e).__name__}: {e}")
+                            labels = ", ".join(feature.label for feature in group)
+                            logger.opt(exception=True).warning(f"Failed to compute the {labels} of {len(part)} images: {type(e).__name__}: {e}")
                             continue
-                        for pos, value in zip(part, values):
-                            computed[feature].append((keys[chunk[pos]], value))
+                        for feature, feature_values in values.items():
+                            for pos, value in zip(part, feature_values):
+                                # Note: The other features of the group may be in the store already
+                                if feature in missing[chunk[pos]]:
+                                    computed[feature].append((keys[chunk[pos]], value))
                 
                 for feature, values in computed.items():
                     normalized = [

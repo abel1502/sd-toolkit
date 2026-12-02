@@ -56,6 +56,14 @@
      */
     gridAction?: (idx: number, event: MouseEvent) => boolean;
     gridHelp?: ShortcutHelp[];
+    /**
+     * If given, several images can be selected in the grid view (Ctrl+click, Ctrl+Shift+click for a range, X for the
+     * highlighted one), e.g. for acting on all of them with `globalShortcuts`. It's cleared when the images change (see
+     * `grid_version`), since the indices may not match anymore.
+     */
+    gridSelection?: SvelteSet<number>;
+    /** The highlighted image in the grid view. */
+    gridCursor?: number;
     /** Shortcuts that don't depend on the current image, so they also work in the grid view. */
     globalShortcuts?: Shortcut[];
     globalHelp?: ShortcutHelp[];
@@ -79,6 +87,8 @@
     loadImage = true,
     gridAction,
     gridHelp = [],
+    gridSelection,
+    gridCursor = $bindable(-1),
     globalShortcuts = [],
     globalHelp = [],
     bar,
@@ -204,8 +214,12 @@
 
   const viewState = viewStateOf(_model);
 
-  /** The highlighted image in the grid view. */
-  let gridCursor: number = $state(untrack(() => viewState.gridCursor ?? Math.max(0, Math.min(imageIdx.value, imageCount.value - 1))));
+  // Note: -1 means that the parent doesn't set it
+  untrack(() => {
+    if (gridCursor < 0) {
+      gridCursor = viewState.gridCursor ?? Math.max(0, Math.min(imageIdx.value, imageCount.value - 1));
+    }
+  });
   let gridScroll: number | null = $state(viewState.gridScroll);
   let gridColumns: number = $state(1);
 
@@ -230,6 +244,46 @@
 
   function moveGridCursor(delta: number) {
     gridCursor = Math.max(0, Math.min(gridCursor + delta, imageCount.value - 1));
+  }
+
+  /** The image a range selection starts from (the last one clicked). */
+  let selectionAnchor: number | null = null;
+
+  let selectionVersion = untrack(() => gridVersion.value);
+  $effect(() => {
+    const version = gridVersion.value;
+    if (version === selectionVersion) return;
+    selectionVersion = version;
+    selectionAnchor = null;
+    untrack(() => gridSelection?.clear());
+  });
+
+  function toggleSelected(idx: number) {
+    if (!gridSelection || idx < 0 || idx >= imageCount.value) return;
+    if (gridSelection.has(idx)) {
+      gridSelection.delete(idx);
+    } else {
+      gridSelection.add(idx);
+    }
+    selectionAnchor = idx;
+  }
+
+  /** Handles the selection clicks (with Ctrl). Returns whether the click was one. */
+  function selectionClick(idx: number, event: MouseEvent): boolean {
+    if (!gridSelection || !(event.ctrlKey || event.metaKey)) return false;
+    if (event.shiftKey && selectionAnchor !== null) {
+      const [from, to] = selectionAnchor < idx ? [selectionAnchor, idx] : [idx, selectionAnchor];
+      for (let i = from; i <= to; i++) gridSelection.add(i);
+      selectionAnchor = idx;
+    } else {
+      toggleSelected(idx);
+    }
+    return true;
+  }
+
+  function selectAll() {
+    if (!gridSelection) return;
+    for (let i = 0; i < imageCount.value; i++) gridSelection.add(i);
   }
 
   async function goToImage(event: SwitchImageEvent) {
@@ -299,6 +353,11 @@
     { code: "ArrowUp", callback: () => moveGridCursor(-gridColumns), repeat: true },
     { code: "Enter", callback: () => openFromGrid(gridCursor) },
     { code: "KeyG", modifiers: ["shift"], callback: () => { grid.value = false; } },
+    ...(gridSelection ? [
+      { code: "KeyX", callback: () => toggleSelected(gridCursor) },
+      { code: "KeyA", modifiers: ["ctrl"], callback: selectAll } satisfies Shortcut,
+      { code: "Escape", callback: () => gridSelection.clear() },
+    ] : []),
     ...globalShortcuts,
   ] : [
     ...shortcuts,
@@ -313,6 +372,11 @@
   let allHelp: ShortcutHelp[] = $derived(grid.value ? [
     { keys: [["←"], ["→"], ["↑"], ["↓"]], text: "move" },
     { keys: [["Enter"], ["Click"]], text: "open the image" },
+    ...(gridSelection ? [
+      { keys: [["Ctrl", "Click"], ["X"]], text: "select" },
+      { keys: [["Ctrl", "Shift", "Click"]], text: "select a range" },
+      { keys: [["Ctrl", "A"], ["Esc"]], text: "select all/none" },
+    ] : []),
     ...gridHelp,
     ...globalHelp,
     { keys: [["Shift", "G"]], text: "back to the current image" },
@@ -344,13 +408,14 @@
       version={gridVersion.value}
       bind:size={gridSize.value}
       cursor={gridCursor}
+      selected={gridSelection}
       bind:columns={gridColumns}
       bind:scrollPosition={gridScroll}
       notice={notifier.current}
       onopen={openFromGrid}
-      onaction={gridAction && ((idx, event) => {
+      onaction={(gridAction || gridSelection) && ((idx, event) => {
         gridCursor = idx;
-        return gridAction(idx, event);
+        return selectionClick(idx, event) || (gridAction?.(idx, event) ?? false);
       })}
     />
   {:else}

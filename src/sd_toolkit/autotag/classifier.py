@@ -22,6 +22,7 @@ from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tag, Tags, TagCategory, tag_category, tag_confidence, tag_origin
 from sd_toolkit.autotag.autotagger import Autotagger, AutotaggerConfig
 from sd_toolkit.timm_model import TimmModel, empty_cuda_cache, resolve_device
+from sd_toolkit.embeddings import TimmEmbedding, TimmLogits
 if typing.TYPE_CHECKING:
     import torch
     import onnxruntime
@@ -127,6 +128,11 @@ class TimmTagger(TaggerModel):
     See `TimmModel.bgr`.
     """
     amp_dtype: typing.Literal["float16", "bfloat16"] = "float16"
+    max_frame_size: int | None = None
+    """
+    For the features of the model (see `logits_feature`): the size of the frame it's run on, for models with inputs
+    larger than `ImageSource.FRAME_SIZE`. `None` means `ImageSource.FRAME_SIZE`.
+    """
     
     @classmethod
     def wd(cls, repo_id: str, revision: str | None = None, **kwargs: typing.Any) -> TimmTagger:
@@ -150,6 +156,23 @@ class TimmTagger(TaggerModel):
             categories=tuple(_DANBOORU_CATEGORIES[int(category)] for category in frame["category"]),
             thresholds=self.default_thresholds,
         )
+    
+    def logits_feature(self, **kwargs: typing.Any) -> TimmLogits:
+        """
+        The logits of all the model's labels, as a feature, so that they can be kept in a `FeatureStore` (e.g. for
+        `TagCorrector`). Computed along with `embedding_feature`, if both are needed.
+        
+        :param kwargs: The other fields of `TimmLogits` (e.g. `device`).
+        """
+        
+        return TimmLogits(self.model_name, pad_to_square=True, bgr=self.bgr, max_frame_size=self.max_frame_size, **kwargs)
+    
+    def embedding_feature(self, **kwargs: typing.Any) -> TimmEmbedding:
+        """
+        The model's embedding (see `TimmEmbedding`), from the same run as `logits_feature`.
+        """
+        
+        return TimmEmbedding(self.model_name, pad_to_square=True, bgr=self.bgr, max_frame_size=self.max_frame_size, **kwargs)
     
     def _model(self, device: torch.device) -> TimmModel:
         return TimmModel.load(self.model_name, device=str(device), pad=True, bgr=self.bgr)
@@ -257,6 +280,8 @@ class PixAITagger(TimmTagger):
     labels_revision: str | None = _PIXAI_TAGGER_REVISION
     bgr: bool = False
     amp_dtype: typing.Literal["float16", "bfloat16"] = "bfloat16"
+    # Note: Its input is 1008px
+    max_frame_size: int | None = 1024
     
     @typing.override
     def _load_labels(self) -> TaggerLabels:

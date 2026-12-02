@@ -32,6 +32,7 @@ from sd_toolkit.widgets import (
     CropSize,
     CropWidget,
     FrameExtractWidget,
+    TagCorrectionWidget,
 )
 from sd_toolkit.gallery_dl import BaseGalleryDLPost, BaraagPost, DanbooruPost, GelbooruPost, KemonoPost, MastodonPost, PawchivePost, PixivPost, UnknownPost
 from sd_toolkit.config import Config
@@ -49,8 +50,10 @@ from sd_toolkit.autotag import (
     ClassifierAutotaggerConfig,
     LLMTagger,
     LLMTaggerConfig,
-    TagPredictor,
-    TagPredictorConfig,
+    CorrectedTag,
+    TagLabel,
+    TagModel,
+    TagCorrector,
 )
 # Not re-exported here: sd_toolkit.diff, sd_toolkit.storage
 
@@ -105,6 +108,7 @@ __all__ = [
     "CropSize",
     "CropWidget",
     "FrameExtractWidget",
+    "TagCorrectionWidget",
     "BaseGalleryDLPost",
     "BaraagPost",
     "DanbooruPost",
@@ -139,6 +143,8 @@ __all__ = [
     "SimilarityGroup",
     "SimilarityResult",
     "SimilarityFinder",
-    "TagPredictor",
-    "TagPredictorConfig",
+    "CorrectedTag",
+    "TagLabel",
+    "TagModel",
+    "TagCorrector",
 ]

@@ -9,6 +9,7 @@ from .new_images import NewImagesWidget
 from .image_edit import ImageEditWidget
 from .crop import CropSize, CropWidget
 from .frames import FrameExtractWidget
+from .tag_correction import SortMode, TagCorrectionWidget
 
 __all__ = [
     "ImageViewerWidget",
@@ -26,4 +27,6 @@ __all__ = [
     "CropSize",
     "CropWidget",
     "FrameExtractWidget",
+    "SortMode",
+    "TagCorrectionWidget",
 ]

@@ -1,6 +1,7 @@
 <script lang="ts">
   import IconLoader from "@lucide/svelte/icons/loader-circle";
   import IconPlay from "@lucide/svelte/icons/play";
+  import IconCheck from "@lucide/svelte/icons/check";
 
   import type { ImageLoader } from "./imageLoader";
   import type { GridItem, MarkStyle } from "./types";
@@ -15,10 +16,12 @@
     size: number;
     mark: MarkStyle | null;
     current: boolean;
+    /** Whether the image is selected (see `gridSelection` in `Viewer`). */
+    selected?: boolean;
     onclick: (event: MouseEvent) => void;
   };
 
-  let { loader, idx, item, thumbnailSize, size, mark, current, onclick }: Props = $props();
+  let { loader, idx, item, thumbnailSize, size, mark, current, selected = false, onclick }: Props = $props();
 
   let url: string | null = $state(null);
   let error: string | null = $state(null);
@@ -53,10 +56,13 @@
   style:width="{size}px"
   {title}
   {onclick}
-  onmousedown={(event) => { if (event.shiftKey) event.preventDefault(); }}
+  onmousedown={(event) => { if (event.shiftKey || event.ctrlKey || event.metaKey) event.preventDefault(); }}
 >
   <div
-    class="relative grid place-items-center bg-gray-100 rounded-md overflow-hidden ring-1 ring-gray-300 group-hover:ring-gray-500"
+    class={[
+      "relative grid place-items-center bg-gray-100 rounded-md overflow-hidden ring-1 group-hover:ring-gray-500",
+      selected ? "ring-blue-500" : "ring-gray-300",
+    ]}
     style:width="{size}px"
     style:height="{size}px"
     style:outline={mark ? `3px ${mark.dashed ? "dashed" : "solid"} ${mark.color}` : undefined}
@@ -68,6 +74,13 @@
       <span class="text-xs text-red-500 p-1 break-all line-clamp-3">{error}</span>
     {:else}
       <IconLoader class="w-5 h-5 text-gray-400 animate-spin" />
+    {/if}
+
+    {#if selected}
+      <span class="absolute inset-0 bg-blue-500/20 pointer-events-none"></span>
+      <span class="absolute right-1 top-1 grid place-items-center w-6 h-6 rounded-full bg-blue-600 text-white shadow" title="Selected">
+        <IconCheck class="w-4 h-4" />
+      </span>
     {/if}
 
     {#if item?.animated}

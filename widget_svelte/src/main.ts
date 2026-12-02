@@ -8,6 +8,7 @@ import MaskWidget from "./MaskWidget.svelte";
 import ImageEditWidget from "./ImageEditWidget.svelte";
 import CropWidget from "./CropWidget.svelte";
 import FrameExtractWidget from "./FrameExtractWidget.svelte";
+import TagCorrectionWidget from "./TagCorrectionWidget.svelte";
 import "./app.css";
 
 export default defineWidget({
@@ -20,4 +21,5 @@ export default defineWidget({
   image_edit: ImageEditWidget,
   crop: CropWidget,
   frames: FrameExtractWidget,
+  tag_correction: TagCorrectionWidget,
 });

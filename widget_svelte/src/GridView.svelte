@@ -21,6 +21,8 @@
     size: number;
     /** The highlighted image (moved with the keyboard). */
     cursor: number;
+    /** The selected images, if the grid supports selecting several. */
+    selected?: ReadonlySet<number>;
     /** The number of columns (set by the grid). */
     columns?: number;
     /** The scroll position, kept up to date by the grid. If `null` initially, the grid is centered on the cursor. */
@@ -43,6 +45,7 @@
     version,
     size = $bindable(),
     cursor,
+    selected,
     columns = $bindable(1),
     scrollPosition = $bindable(null),
     onopen,
@@ -228,6 +231,7 @@
             {size}
             {mark}
             current={idx == cursor}
+            selected={selected?.has(idx) ?? false}
             onclick={(event) => onclick(idx, event)}
           />
         </div>
@@ -238,6 +242,9 @@
   <div class="flex flex-row flex-wrap items-center gap-x-4 gap-y-1 mt-2 text-sm text-slate-600">
     <span class="tabular-nums">
       {count} image{count == 1 ? "" : "s"} · {Math.round(scrolled * 100)}% scrolled
+      {#if selected?.size}
+        · <b class="text-blue-700">{selected.size} selected</b>
+      {/if}
     </span>
     <span class="flex flex-wrap gap-3 text-xs">
       {#each markCounts as [mark, markCount] (mark)}
