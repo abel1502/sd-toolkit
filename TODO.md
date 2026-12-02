@@ -7,7 +7,6 @@
   - Post-process: add metadata (json and civitai.info), maybe previews, filter tags in lora metadata
 
 - Add character-to-series inference, either to the autotagger or as a Tags method?
-- Add danbooru tag database knowledge (currently only pixiv aliases, perhaps also category inference and more)
 - Add LLM-powered autotagging (slow but reliable, likely with thinking and an agentic approach). Usage scenarios:
   - Taking into account unstructured information: post title and description (they apply to a whole bunch of images, not just one -- maybe feed the whole bunch at once)
   - Text transcripts (as quoted tags)
@@ -35,11 +34,6 @@
   - Also expose configs publicly
 - Add an API wrapper for sd-webui-forge-neo
   - Here or in idofront. In fact, maybe merge idofront into here?
-- Embedding generation with a vision model, then guided clustering (i.e. boolean tag prediction)?
-  - Useful for selecting things to tag that are hard to define
-  - Use Nvidia Kumo for tag prediction?
-  - As I correct some predictions, this allows more accurate predictions elsewhere
-  - Check out C-RADIOv4?
 - Speed up AI stuff? TensorRT? ONNX?
 - See ToriiGate (finetuned small qwen) for caption generation
 - CLI
