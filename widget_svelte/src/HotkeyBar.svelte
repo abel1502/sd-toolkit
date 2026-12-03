@@ -11,9 +11,11 @@
     class?: string;
     /** Shown to the left of the shortcuts list. */
     children?: Snippet;
+    /** The whole widget. While the shortcuts are enabled, plain key presses in it don't reach the notebook. */
+    container?: HTMLElement;
   };
 
-  let { shortcuts, help, class: extraClass = "", children }: Props = $props();
+  let { shortcuts, help, class: extraClass = "", children, container }: Props = $props();
 
   // Identifies this widget in the global hotkeys state.
   const hotkeyScope = globalThis.crypto?.randomUUID?.()
@@ -42,12 +44,46 @@
       return;
     }
 
-    dispatchShortcut(shortcuts, event);
+    if (!dispatchShortcut(shortcuts, event) && isUnfocused(event.target)) {
+      blockNotebookKey(event);
+    }
+  }
+
+  // Note: Keys that aren't shortcuts would otherwise reach the notebook, whose own (unmodified) shortcuts are easy to
+  // trigger by accident (e.g. X cuts the cell in VS Code).
+  // That's done in the bubble phase on the widget, after its own elements have handled the key. In VS Code, the
+  // keys are forwarded to the editor from the bubble phase on the window (without checking `defaultPrevented`).
+  $effect(() => {
+    if (!container || !hotkeysEnabled) return;
+    const element = container;
+    element.addEventListener("keydown", blockNotebookKey);
+    element.addEventListener("keyup", blockNotebookKey);
+    return () => {
+      element.removeEventListener("keydown", blockNotebookKey);
+      element.removeEventListener("keyup", blockNotebookKey);
+    };
+  });
+
+  /**
+   * Whether nothing in particular has the focus (e.g. after clicking the empty space of VS Code's output webview), in
+   * which case the keys are meant for the widget too.
+   */
+  function isUnfocused(target: EventTarget | null): boolean {
+    return target === document.body || target === document.documentElement;
+  }
+
+  /** Keys that keep working for the notebook: navigating out of the output, and those with modifiers (e.g. copying). */
+  const PASSED_KEYS = new Set(["Escape", "Tab", "PageUp", "PageDown"]);
+
+  function blockNotebookKey(event: KeyboardEvent) {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (PASSED_KEYS.has(event.key) || /^F\d+$/.test(event.key)) return;
+    event.stopPropagation();
   }
 </script>
 
 <!-- Capture phase, so that the shortcuts take precedence over the notebook's own (e.g. JupyterLab's command mode ones). -->
-<svelte:window onkeydowncapture={onkeydown} />
+<svelte:window onkeydowncapture={onkeydown} onkeyupcapture={(event) => { if (hotkeysEnabled && isUnfocused(event.target)) blockNotebookKey(event); }} />
 
 <div class={[
   "w-full flex flex-row gap-2 justify-center text-sm text-slate-600",

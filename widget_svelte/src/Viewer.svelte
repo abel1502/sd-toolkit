@@ -407,6 +407,7 @@
   ]);
 
   let width: number = $state(0);
+  let root: HTMLElement | undefined = $state();
 
   // Note: Lives as long as the widget, so that switching views doesn't refetch the thumbnails
   const gridLoader = new ImageLoader(untrack(() => experimental), { maxEntries: 600 });
@@ -421,6 +422,7 @@
 <div
   class="@container flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black outline-none"
   tabindex="-1"
+  bind:this={root}
   bind:clientWidth={width}
 >
   {#if grid.value && imageCount.value > 0}
@@ -501,7 +503,7 @@
     />
   {/if}
 
-  <HotkeyBar class="mt-4" shortcuts={allShortcuts} help={allHelp}>
+  <HotkeyBar class="mt-4" shortcuts={allShortcuts} help={allHelp} container={root}>
     {@render bar?.()}
     {#if imageCount.value > 0}
       <button
