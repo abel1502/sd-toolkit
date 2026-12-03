@@ -8,6 +8,7 @@ import typing
 import pathlib
 import functools
 import sqlite3
+import threading
 import concurrent.futures
 from abc import ABC, abstractmethod
 
@@ -41,10 +42,16 @@ class ImageSource:
     FRAME_SIZE: typing.ClassVar[int] = 512
     
     image: TaggedImage
+    box: tuple[int, int, int, int] | None
+    """
+    If given, the features are computed for this part of the image (`(left, top, right, bottom)`) instead, see
+    `FeatureStore.compute`.
+    """
     _frames: dict[int, Image.Image]
     
-    def __init__(self, image: TaggedImage):
+    def __init__(self, image: TaggedImage, box: tuple[int, int, int, int] | None = None):
         self.image = image
+        self.box = box
         self._frames = {}
     
     @property
@@ -65,6 +72,8 @@ class ImageSource:
             return None
         
         result = media.read_frame(self.path)
+        if self.box is not None:
+            result = result.crop(self.box)
         if result.mode == "RGBA" and result.getchannel("A").getextrema() == (255, 255):
             result = result.convert("RGB")
         return result
@@ -80,6 +89,8 @@ class ImageSource:
             assert result is not None
         else:
             result = media.read_frame(self.path, media.frame_count(self.path) // 2)
+            if self.box is not None:
+                result = result.crop(self.box)
         
         if result.mode == "RGBA":
             return Image.alpha_composite(Image.new("RGBA", result.size, (255, 255, 255, 255)), result).convert("RGB")
@@ -357,10 +368,16 @@ class FeatureStore:
     `None` for a store that's only kept in memory.
     """
     _connection: sqlite3.Connection | None
+    _lock: threading.RLock
+    """
+    Serializes the use of the connection, which is shared by the threads (e.g. the widgets' commands run in other
+    threads than the notebook's code).
+    """
     
     def __init__(self, path: pathlib.Path | str | None = DEFAULT_PATH):
         self.path = None if path is None else pathlib.Path(path)
         self._connection = None
+        self._lock = threading.RLock()
     
     @classmethod
     def cast(cls, value: FeatureStore | pathlib.Path | str | None) -> FeatureStore:
@@ -374,20 +391,27 @@ class FeatureStore:
     
     @property
     def connection(self) -> sqlite3.Connection:
-        if self._connection is None:
-            if self.path is not None:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._connection = sqlite3.connect(":memory:" if self.path is None else self.path, timeout=60)
-            with self._connection:
-                self._connection.execute(
-                    "CREATE TABLE IF NOT EXISTS features (feature TEXT, key TEXT, value BLOB, PRIMARY KEY (feature, key))"
-                )
-        return self._connection
+        """
+        Note: Use it while holding `_lock`.
+        """
+        
+        with self._lock:
+            if self._connection is None:
+                if self.path is not None:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                connection = sqlite3.connect(":memory:" if self.path is None else self.path, timeout=60, check_same_thread=False)
+                with connection:
+                    connection.execute(
+                        "CREATE TABLE IF NOT EXISTS features (feature TEXT, key TEXT, value BLOB, PRIMARY KEY (feature, key))"
+                    )
+                self._connection = connection
+            return self._connection
     
     def close(self) -> None:
-        if self._connection is not None:
-            self._connection.close()
-            self._connection = None
+        with self._lock:
+            if self._connection is not None:
+                self._connection.close()
+                self._connection = None
     
     @staticmethod
     def file_key(path: pathlib.Path) -> str | None:
@@ -400,22 +424,32 @@ class FeatureStore:
         except FileNotFoundError:
             return None
     
+    _BOX_SEPARATOR: typing.ClassVar[str] = "|box:"
+    
+    @classmethod
+    def _key(cls, path: pathlib.Path, box: tuple[int, int, int, int] | None) -> str | None:
+        key = cls.file_key(path)
+        if key is None or box is None:
+            return key
+        return f"{key}{cls._BOX_SEPARATOR}{",".join(str(int(value)) for value in box)}"
+    
     def _read(self, feature: Feature, keys: list[str]) -> dict[str, np.ndarray | None]:
         result: dict[str, np.ndarray | None] = {}
-        # Note: SQLite limits the number of query parameters
-        for start in range(0, len(keys), 500):
-            chunk = keys[start:start + 500]
-            rows = self.connection.execute(
-                f"SELECT key, value FROM features WHERE feature = ? AND key IN ({", ".join("?" * len(chunk))})",
-                [feature.name, *chunk],
-            )
-            for key, value in rows:
-                # An empty value means that the feature doesn't apply to the file
-                result[key] = np.frombuffer(value, dtype=feature.dtype) if value else None
+        with self._lock:
+            # Note: SQLite limits the number of query parameters
+            for start in range(0, len(keys), 500):
+                chunk = keys[start:start + 500]
+                rows = self.connection.execute(
+                    f"SELECT key, value FROM features WHERE feature = ? AND key IN ({", ".join("?" * len(chunk))})",
+                    [feature.name, *chunk],
+                )
+                for key, value in rows:
+                    # An empty value means that the feature doesn't apply to the file
+                    result[key] = np.frombuffer(value, dtype=feature.dtype) if value else None
         return result
     
     def _write(self, feature: Feature, values: list[tuple[str, np.ndarray | None]]) -> None:
-        with self.connection:
+        with self._lock, self.connection:
             self.connection.executemany(
                 "INSERT OR REPLACE INTO features (feature, key, value) VALUES (?, ?, ?)",
                 [(feature.name, key, b"" if value is None else value.tobytes()) for key, value in values],
@@ -426,19 +460,25 @@ class FeatureStore:
         images: typing.Sequence[TaggedImage],
         features: typing.Iterable[Feature],
         *,
+        boxes: typing.Sequence[tuple[int, int, int, int] | None] | None = None,
         progressbar: typing.Callable[[list[TaggedImage]], typing.Iterable[TaggedImage]] = lambda x: x,
         workers: int | None = None,
     ) -> dict[Feature, list[np.ndarray | None]]:
         """
         Computes the features of the images that aren't in the store yet, and returns those of all the images.
         
+        :param boxes: If given, the features are computed for these parts of the images (`(left, top, right,
+            bottom)`, `None` for the whole image), e.g. for crops used as training examples, without saving them as
+            images. They're kept in the store separately from the whole images.
         :param progressbar: Wraps the list of the images whose features aren't in the store (e.g. `tqdm`).
         :param workers: The number of threads computing the features. Defaults to the number of CPUs.
         :returns: For each feature, its value for each image (`None` where it doesn't apply or failed to compute).
         """
         
         features = list(dict.fromkeys(features))
-        keys = [self.file_key(image.path) for image in images]
+        if boxes is not None and len(boxes) != len(images):
+            raise ValueError(f"Expected a box for each of the {len(images)} images, got {len(boxes)}")
+        keys = [self._key(image.path, boxes[idx] if boxes is not None else None) for idx, image in enumerate(images)]
         
         result: dict[Feature, list[np.ndarray | None]] = {feature: [None] * len(images) for feature in features}
         missing: dict[int, list[Feature]] = {}
@@ -456,7 +496,7 @@ class FeatureStore:
             return result
         
         def prepare(idx: int) -> tuple[ImageSource, dict[Feature, np.ndarray | None]]:
-            source = ImageSource(images[idx])
+            source = ImageSource(images[idx], boxes[idx] if boxes is not None else None)
             values: dict[Feature, np.ndarray | None] = {}
             for feature in missing[idx]:
                 if feature.batch_size is not None:
@@ -547,7 +587,8 @@ class FeatureStore:
         return result
     
     def count(self) -> int:
-        return self.connection.execute("SELECT COUNT(*) FROM features").fetchone()[0]
+        with self._lock:
+            return self.connection.execute("SELECT COUNT(*) FROM features").fetchone()[0]
     
     def prune(self) -> int:
         """
@@ -556,8 +597,18 @@ class FeatureStore:
         :returns: How many values were removed.
         """
         
+        with self._lock:
+            return self._prune()
+    
+    def _prune(self) -> int:
         keys = [key for key, in self.connection.execute("SELECT DISTINCT key FROM features")]
-        stale = [key for key in keys if self.file_key(pathlib.Path(key.rpartition("|")[0])) != key]
+        
+        def is_stale(key: str) -> bool:
+            # Note: The keys of the parts of images (see `compute`) start with the file's
+            file_key = key.partition(self._BOX_SEPARATOR)[0]
+            return self.file_key(pathlib.Path(file_key.rpartition("|")[0])) != file_key
+        
+        stale = [key for key in keys if is_stale(key)]
         removed = 0
         with self.connection:
             for start in range(0, len(stale), 500):
@@ -574,12 +625,13 @@ class FeatureStore:
         Removes all the values (or only those of `feature`).
         """
         
-        with self.connection:
-            if feature is None:
-                self.connection.execute("DELETE FROM features")
-            else:
-                self.connection.execute("DELETE FROM features WHERE feature = ?", [feature.name])
-        self.connection.execute("VACUUM")
+        with self._lock:
+            with self.connection:
+                if feature is None:
+                    self.connection.execute("DELETE FROM features")
+                else:
+                    self.connection.execute("DELETE FROM features WHERE feature = ?", [feature.name])
+            self.connection.execute("VACUUM")
     
     def __repr__(self) -> str:
         if self.path is None:

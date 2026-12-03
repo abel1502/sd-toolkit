@@ -231,3 +231,199 @@ def test_widget(images: list[TaggedImage], truth: np.ndarray, tmp_path: pathlib.
     restored = TagCorrectionWidget(images, ["1boy", "my_own_tag"], saved_labels=saved, corrector=corrector)
     assert list(restored.labels("1boy")) == [image.path for image in labeled]
     assert restored.image_idx == 7
+
+
+def test_sample_crops() -> None:
+    from sd_toolkit.autotag.correction import _sample_crops, _inside
+    
+    mask = np.zeros((200, 300), dtype=bool)
+    mask[50:100, 60:120] = True
+    integral = np.zeros((201, 301), dtype=np.int64)
+    integral[1:, 1:] = mask.cumsum(axis=0).cumsum(axis=1)
+    total = int(mask.sum())
+    
+    crops = _sample_crops(mask, integral, 5, True, np.random.default_rng(0))
+    kinds = [kind for _, kind in crops]
+    assert kinds.count("containing") == 5 and kinds.count("outside") == 5 and kinds.count("split") >= 1
+    for box, kind in crops:
+        left, top, right, bottom = box
+        assert 0 <= left < right <= 300 and 0 <= top < bottom <= 200
+        assert (right - left) * (bottom - top) <= 0.9 * 300 * 200
+        inside = _inside(integral, box)
+        assert inside == int(mask[top:bottom, left:right].sum())
+        if kind == "containing":
+            assert inside == total
+        elif kind == "outside":
+            assert inside == 0
+        else:
+            assert 0.35 * total <= inside <= 0.65 * total
+
+
+def _png(path: pathlib.Path, size: tuple[int, int]) -> pathlib.Path:
+    Image.new("RGB", size).save(path)
+    return path
+
+
+def test_derived_labels(tmp_path: pathlib.Path) -> None:
+    from sd_toolkit.image import img_crop_box, img_derived_from, img_resized
+    from sd_toolkit.masks import Mask
+    
+    parent = TaggedImage(_png(tmp_path / "parent.png", (200, 100)), Tags())
+    absent_parent = TaggedImage(_png(tmp_path / "absent.png", (200, 100)), Tags())
+    
+    def crop(name: str, source: TaggedImage, box: tuple[int, int, int, int]) -> TaggedImage:
+        image = TaggedImage(_png(tmp_path / f"{name}.png", (box[2] - box[0], box[3] - box[1])), Tags())
+        return image.apply_metadata(img_derived_from.set((*source.derived_from, source.path)), img_crop_box.set(box))
+    
+    containing = crop("containing", parent, (0, 0, 100, 100))
+    away = crop("away", parent, (120, 0, 200, 100))
+    half = crop("half", parent, (50, 0, 120, 100))
+    # A resized copy of a crop, then a crop of that: (0, 0, 50, 50) of the 50x50 copy of (100, 0, 200, 100), so
+    # (100, 0, 200, 100) of the parent, away from the mask
+    resized = TaggedImage(_png(tmp_path / "resized.png", (50, 50)), Tags()).apply_metadata(
+        img_derived_from.set((parent.path, away.path)), img_resized.set(True),
+    )
+    away.apply_metadata(img_crop_box.set((100, 0, 200, 100)))
+    nested = crop("nested", resized, (0, 0, 50, 50))
+    from_absent = crop("from_absent", absent_parent, (0, 0, 50, 50))
+    labeled_crop = crop("labeled_crop", parent, (0, 0, 60, 60))
+    images = [parent, absent_parent, containing, away, half, resized, nested, from_absent, labeled_crop]
+    
+    mask_image = Image.new("L", (200, 100), 0)
+    mask_image.paste(255, (20, 20, 80, 80))
+    labels = {parent.path: TagLabel(True), absent_parent.path: TagLabel(False), labeled_crop.path: TagLabel(False)}
+    
+    corrector = TagCorrector(store=None, embedding=_ConstantFeature())
+    result = corrector._derived_labels(images, labels, {parent.path: Mask(mask_image)}, CorrectedTag("1boy"))
+    assert {path.stem: label.present for path, label in result.items()} == dict(
+        containing=True, away=False, half=None, resized=False, nested=False, from_absent=False,
+    )
+    assert all(label.inferred for label in result.values())
+    
+    split = corrector._derived_labels(images, labels, {parent.path: Mask(mask_image)}, CorrectedTag("1boy", split_crops=True))
+    assert split[half.path].present is True
+
+
+def test_fit_with_crops(images: list[TaggedImage], truth: np.ndarray, tmp_path: pathlib.Path) -> None:
+    from sd_toolkit.masks import Mask
+    
+    @define(eq=False)
+    class Corrector(_FakeCorrector):
+        def _crop_evidence(self, evidence: _Evidence, crops: list, *, progressbar: typing.Callable) -> _Evidence:
+            count = len(crops)
+            member = evidence.members[0]
+            return _Evidence(
+                images=[image for image, _ in crops],
+                valid=np.ones(count, dtype=bool),
+                embeddings=np.zeros((count, evidence.embeddings.shape[1]), dtype=np.float32),
+                members=[_Member(member.name, member.weight, member.index, member.categories, member.shift, np.zeros((count, 1), dtype=np.float16))],
+            )
+    
+    positives = [idx for idx in range(_COUNT) if truth[idx]][:3]
+    mask_image = Image.new("L", (100, 100), 0)
+    mask_image.paste(255, (10, 10, 40, 40))
+    masks = {images[idx].path: Mask(mask_image) for idx in positives}
+    negatives = [idx for idx in range(_COUNT) if not truth[idx]][:3]
+    labels = {images[idx].path: True for idx in positives} | {images[idx].path: False for idx in negatives}
+    
+    model = Corrector(store=None, embedding=_ConstantFeature(), truth=truth).fit(images, CorrectedTag("1boy", crops=3), labels, masks=masks)
+    assert model.report.crops == len(model.crops) > 0
+    assert {present for _, _, present in model.crops} == {True, False}
+    assert {path for path, _, _ in model.crops} <= set(masks)
+    assert model.report.accuracy is not None
+    
+    # Without crops
+    assert Corrector(store=None, embedding=_ConstantFeature(), truth=truth).fit(images, CorrectedTag("1boy", crops=0), labels, masks=masks).crops == []
+
+
+def test_feature_boxes(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "image.png"
+    Image.new("RGB", (100, 50)).save(path)
+    images = [TaggedImage(path, Tags())] * 2
+    feature = _JointFeature(output=1)
+    store = FeatureStore(tmp_path / "features.sqlite")
+    
+    result = store.compute(images, [feature], boxes=[None, (0, 0, 20, 10)])
+    # The frame of the crop is smaller (64 is the frame size, the crop is only 20 wide)
+    assert [value.tolist() for value in result[feature] if value is not None] == [[64, 1], [20, 1]]
+    assert store.count() == 2
+    # Both are kept as long as the file doesn't change
+    assert store.prune() == 0 and store.count() == 2
+
+
+def test_widget_masks(make_dataset, tmp_path: pathlib.Path) -> None:
+    from sd_toolkit.masks import Mask
+    import io
+    
+    from sd_toolkit.widgets.tag_correction import TagCorrectionWidget
+    
+    names = {f"{idx}.png": (40, 30) for idx in range(12)}
+    dataset = make_dataset(names)
+    first = next(image for image in dataset if image.path.name == "0.png")
+    crop = dataset.crop(first, (0, 0, 20, 15))
+    away = dataset.crop(first, (25, 15, 40, 30))
+    truth = np.array([image.path.name in ("0.png", "1.png", "2.png") for image in dataset])
+    
+    @define(eq=False)
+    class Corrector(_FakeCorrector):
+        def knows(self, tag: CorrectedTag | str) -> bool:
+            return True
+        
+        def _crop_evidence(self, evidence: _Evidence, crops: list, *, progressbar: typing.Callable) -> _Evidence:
+            count = len(crops)
+            member = evidence.members[0]
+            return _Evidence(
+                images=[image for image, _ in crops],
+                valid=np.ones(count, dtype=bool),
+                embeddings=np.zeros((count, evidence.embeddings.shape[1]), dtype=np.float32),
+                members=[_Member(member.name, member.weight, member.index, member.categories, member.shift, np.zeros((count, 1), dtype=np.float16))],
+            )
+    
+    corrector = Corrector(store=None, embedding=_ConstantFeature(), truth=truth)
+    saved = tmp_path / "labels.cbor.zst"
+    widget = TagCorrectionWidget(dataset, ["1boy"], saved_labels=saved, corrector=corrector)
+    assert widget.masks_enabled
+    
+    mask = Image.new("L", (40, 30), 0)
+    mask.paste(255, (5, 5, 15, 10))
+    png = io.BytesIO()
+    mask.save(png, "PNG")
+    widget.save_mask(dict(idx=list(widget.dataset).index(first)), [memoryview(png.getvalue())])
+    
+    # The mask labels the image, adds crops, and labels the crops made from it
+    assert widget.labels()[first.path].present is True
+    assert widget.mask_of(first) is not None
+    model = widget.model()
+    assert model.report.crops > 0
+    assert model.label(crop) == TagLabel(True, inferred=True)
+    assert model.label(away) == TagLabel(False, inferred=True)
+    widget.apply()
+    assert crop.tags.has("1boy") and not away.tags.has("1boy")
+    
+    # Restored onto a dataset loaded without it
+    reloaded = make_dataset(names)
+    corrector = Corrector(store=None, embedding=_ConstantFeature(), truth=np.array([image.path.name in ("0.png", "1.png", "2.png") for image in reloaded]))
+    widget = TagCorrectionWidget(reloaded, ["1boy"], saved_labels=saved, corrector=corrector)
+    restored = widget.mask_of(next(image for image in reloaded if image.path.name == "0.png"))
+    assert restored is not None and restored.digest == Mask(mask).digest
+    
+    # Deleting it keeps the label
+    widget.go_to(list(widget.dataset).index(next(image for image in reloaded if image.path.name == "0.png")))
+    widget._do_delete_mask(None)  # type: ignore[arg-type]
+    assert widget.mask_of(widget.current_image) is None
+    assert widget.labels()[first.path].present is True
+
+
+def test_store_in_other_threads(tmp_path: pathlib.Path) -> None:
+    import concurrent.futures
+    
+    path = tmp_path / "image.png"
+    Image.new("RGB", (100, 50)).save(path)
+    store = FeatureStore(tmp_path / "features.sqlite")
+    feature = _JointFeature(output=1)
+    # Note: The connection is made in this thread, then used by others (e.g. a widget's command)
+    assert store.count() == 0
+    with concurrent.futures.ThreadPoolExecutor(2) as executor:
+        results = list(executor.map(lambda box: store.compute([TaggedImage(path, Tags())], [feature], boxes=[box]), [None, (0, 0, 10, 10)]))
+    assert all(result[feature][0] is not None for result in results)
+    assert store.count() == 2

@@ -5,17 +5,26 @@
   import IconRotateCCW from "@lucide/svelte/icons/rotate-ccw";
   import IconListRestart from "@lucide/svelte/icons/list-restart";
   import IconDice from "@lucide/svelte/icons/dices";
+  import IconBrush from "@lucide/svelte/icons/brush";
+  import IconEraser from "@lucide/svelte/icons/eraser";
+  import IconUndo from "@lucide/svelte/icons/undo-2";
+  import IconTrash from "@lucide/svelte/icons/trash-2";
+  import IconContrast from "@lucide/svelte/icons/contrast";
+  import IconSave from "@lucide/svelte/icons/save";
+  import IconCircleSlash from "@lucide/svelte/icons/circle-slash";
   import { onDestroy, untrack } from "svelte";
   import { SvelteSet } from "svelte/reactivity";
   import type { WidgetProps } from "./anywidget.svelte";
-  import { useTrait, sendMessage } from "./anywidget.svelte";
+  import { useTrait, sendMessage, invoke } from "./anywidget.svelte";
   import { ImageLoader } from "./imageLoader";
-  import type { Shortcut } from "./hotkeys";
-  import type { ViewerTraits } from "./types";
+  import type { Shortcut, ShortcutHelp } from "./hotkeys";
+  import type { ViewerImage, ViewerTraits } from "./types";
+  import { Notifier } from "./notifier.svelte";
   import Viewer from "./Viewer.svelte";
   import Toggle from "./Toggle.svelte";
   import Button from "./Button.svelte";
   import TagsSection from "./TagsSection.svelte";
+  import MaskCanvas, { type BrushMode } from "./MaskCanvas.svelte";
 
   type Label = "present" | "absent" | "ambiguous";
   type SortMode = "uncertain" | "changes" | "random" | "certain";
@@ -28,6 +37,8 @@
 
   interface ImageScores {
     label: Label | null;
+    /** The label inferred from the image it was made from, if any. */
+    inferred: Label | null;
     random: boolean;
     probability: number | null;
     ensemble: number | null;
@@ -46,6 +57,8 @@
     negatives: number;
     ambiguous: number;
     confirmed: number;
+    inferred: number;
+    crops: number;
     unlabeled: number;
     expected_errors: number | null;
     changes: number;
@@ -64,6 +77,9 @@
     stats: Stats | null;
     queue_start: number;
     pending: number;
+    masks_enabled: boolean;
+    mask_path: string;
+    mask_key: string;
     auto_advance: boolean;
   };
 
@@ -85,13 +101,104 @@
   const tags = useTrait(model, "tags");
   const tagsText = useTrait(model, "tags_text");
 
+  const imageIdx = useTrait(model, "image_idx");
+  const imageKey = useTrait(model, "image_key");
+  const masksEnabled = useTrait(model, "masks_enabled");
+  const maskPath = useTrait(model, "mask_path");
+  const maskKey = useTrait(model, "mask_key");
+
   const selection = new SvelteSet<number>();
   let gridCursor = $state(-1);
 
   let currentTag = $derived(tagChoices.value[tagIdx.value]);
 
+  const notifier = new Notifier();
+
+  // Drawing the masks of the tag (see `TagCorrectionWidget`), as in `MaskWidget`
+
+  let maskMode: boolean = $state(false);
+  let brushMode: BrushMode = $state("brush");
+  let brushSize: number = $state(40);
+  let dirty: boolean = $state(false);
+  let saving: boolean = $state(false);
+  let maskCanvas: MaskCanvas | undefined = $state();
+
+  // The saved mask of the current image: `undefined` while loading
+  let maskUrl: string | null | undefined = $state(undefined);
+  let maskUrlFor: string = $state("");
+
+  $effect(() => {
+    const path = maskPath.value;
+    const key = maskKey.value;
+    const forImage = imageKey.value;
+    let cancelled = false;
+
+    if (!key || !maskMode) {
+      maskUrl = null;
+      maskUrlFor = forImage;
+      return;
+    }
+
+    maskUrl = undefined;
+    loader.load({ path }, key).then(
+      (result) => {
+        if (cancelled) return;
+        maskUrl = result.url;
+        maskUrlFor = forImage;
+      },
+      (e) => {
+        if (cancelled) return;
+        notifier.show(`Failed to load the saved mask: ${e}`, "error");
+        maskUrl = null;
+        maskUrlFor = forImage;
+      },
+    );
+
+    return () => { cancelled = true; };
+  });
+
+  /** Saves the drawn mask (which also labels the image as having the tag), or deletes it if it's empty. */
+  async function saveMask() {
+    if (!maskCanvas || saving) return;
+
+    saving = true;
+    try {
+      const blob = await maskCanvas.exportMask();
+      if (blob === null) {
+        if (maskKey.value) sendMessage(model, "delete_mask");
+      } else {
+        const buffer = new DataView(await blob.arrayBuffer());
+        await invoke(experimental, "save_mask", { idx: imageIdx.value }, [buffer]);
+      }
+    } catch (e) {
+      notifier.show(`Failed to save the mask: ${e}`, "error");
+      throw e;
+    } finally {
+      saving = false;
+    }
+  }
+
+  async function saveIfDirty() {
+    if (maskMode && dirty) await saveMask();
+  }
+
+  function deleteMask() {
+    sendMessage(model, "delete_mask");
+  }
+
+  async function toggleMaskMode() {
+    await saveIfDirty();
+    maskMode = !maskMode;
+  }
+
+  function changeBrushSize(factor: number) {
+    brushSize = Math.round(Math.max(2, Math.min(400, brushSize * factor)));
+  }
+
   /** @param indices The images to label (the current one by default). */
-  function setLabel(label: Label | null, indices: number[] | null = null) {
+  async function setLabel(label: Label | null, indices: number[] | null = null) {
+    // Note: The label may move on to the next image, so the mask is saved first
+    if (indices === null) await saveIfDirty();
     sendMessage(model, "set_label", { label, indices });
   }
 
@@ -103,16 +210,19 @@
     selection.clear();
   }
 
-  function setTag(idx: number) {
+  async function setTag(idx: number) {
+    await saveIfDirty();
     const count = tagChoices.value.length;
     sendMessage(model, "set_tag", { idx: ((idx % count) + count) % count });
   }
 
-  function setSort(mode: SortMode) {
+  async function setSort(mode: SortMode) {
+    await saveIfDirty();
     sendMessage(model, "set_sort", { mode });
   }
 
-  function rerank() {
+  async function rerank() {
+    await saveIfDirty();
     sendMessage(model, "rerank");
   }
 
@@ -150,13 +260,43 @@
     ];
   }
 
-  const shortcuts = labelShortcuts((label) => setLabel(label));
+  // Note: In the mask mode, the mask's shortcuts come first, so `[` and `]` change the brush size instead of the tag
+  let shortcuts: Shortcut[] = $derived([
+    ...(maskMode ? [
+      { code: "KeyB", callback: () => { brushMode = "brush"; } },
+      { code: "KeyE", callback: () => { brushMode = "eraser"; } },
+      { code: "BracketLeft", callback: () => changeBrushSize(1 / 1.2), repeat: true },
+      { code: "BracketRight", callback: () => changeBrushSize(1.2), repeat: true },
+      { code: "KeyZ", modifiers: ["ctrl"], callback: () => maskCanvas?.undo(), repeat: true },
+      { code: "KeyS", modifiers: ["ctrl"], callback: () => { saveMask(); } },
+      { code: "KeyI", callback: () => maskCanvas?.invert() },
+      { code: "Delete", callback: () => maskCanvas?.clear() },
+    ] satisfies Shortcut[] : []),
+    ...(masksEnabled.value ? [{ code: "KeyM", callback: () => { toggleMaskMode(); } }] : []),
+    ...labelShortcuts((label) => setLabel(label)),
+  ]);
+
+  let help: ShortcutHelp[] = $derived([
+    { keys: [["S"], ["Y"]], text: "present" },
+    { keys: [["D"], ["N"]], text: "absent" },
+    { keys: [["U"]], text: "ambiguous" },
+    { keys: [["A"], ["Backspace"]], text: "clear the label" },
+    ...(masksEnabled.value ? [{ keys: [["M"]], text: maskMode ? "stop drawing the mask" : "draw the mask of the tag" }] : []),
+    ...(maskMode ? [
+      { keys: [["B"], ["E"]], text: "brush/eraser" },
+      { keys: [["["], ["]"]], text: "brush size" },
+      { keys: [["Ctrl", "Z"]], text: "undo" },
+      { keys: [["Ctrl", "S"]], text: "save the mask (also when labeling or leaving the image)" },
+      { keys: [["I"]], text: "invert" },
+      { keys: [["Del"]], text: "clear" },
+    ] : []),
+  ]);
 
   let globalShortcuts: Shortcut[] = $derived([
     ...(grid.value ? labelShortcuts(setGridLabel) : []),
-    { code: "KeyR", callback: rerank },
-    { code: "BracketLeft", callback: () => setTag(tagIdx.value - 1) },
-    { code: "BracketRight", callback: () => setTag(tagIdx.value + 1) },
+    { code: "KeyR", callback: () => { rerank(); } },
+    { code: "BracketLeft", callback: () => { setTag(tagIdx.value - 1); } },
+    { code: "BracketRight", callback: () => { setTag(tagIdx.value + 1); } },
   ]);
 
   function percent(value: number | null | undefined): string {
@@ -168,15 +308,13 @@
   {model}
   {experimental}
   {loader}
+  {notifier}
   {shortcuts}
+  {help}
+  beforeNavigate={saveIfDirty}
+  imageContent={maskMode ? maskContent : undefined}
   gridSelection={selection}
   bind:gridCursor
-  help={[
-    { keys: [["S"], ["Y"]], text: "present" },
-    { keys: [["D"], ["N"]], text: "absent" },
-    { keys: [["U"]], text: "ambiguous" },
-    { keys: [["A"], ["Backspace"]], text: "clear the label" },
-  ]}
   gridHelp={[
     { keys: [["S"], ["D"], ["U"], ["A"]], text: "label the selected images (or the highlighted one)" },
   ]}
@@ -278,7 +416,57 @@
           {#if s.confirmed}
             <span class="text-xs text-teal-700" title="The tag has a confidence of 1, so it counts as labeled (and isn't changed)">confirmed in the tags</span>
           {/if}
+          {#if s.inferred}
+            <span
+              class="text-xs text-violet-700"
+              title="From the label (and the mask) of the image it was cropped from. Label it to override."
+            >
+              inferred: <b>{s.inferred}</b>
+            </span>
+          {/if}
         </div>
+      </div>
+    {/if}
+
+    {#if masksEnabled.value}
+      <div class="flex flex-col gap-2 p-2 rounded-lg ring-1 ring-slate-200">
+        <div class="flex flex-row flex-wrap items-center gap-2 text-sm">
+          <Button size="sm" icon={IconBrush} active={maskMode} onclick={() => { toggleMaskMode(); }} title="Draw the mask of the tag: everything that makes it apply (M)">
+            {maskMode ? "Drawing the mask" : "Draw the mask"}
+          </Button>
+          <span class="text-slate-500">
+            {#if dirty}
+              Unsaved changes
+            {:else if maskKey.value}
+              Has a mask
+            {:else}
+              No mask
+            {/if}
+          </span>
+          {#if maskKey.value}
+            <Button size="sm" variant="danger" icon={IconTrash} class="ml-auto" onclick={deleteMask}>Delete the mask</Button>
+          {/if}
+        </div>
+        {#if maskMode}
+          <div class="flex flex-row flex-wrap items-center gap-2">
+            <Button size="sm" icon={IconBrush} active={brushMode == "brush"} onclick={() => { brushMode = "brush"; }}>Brush</Button>
+            <Button size="sm" icon={IconEraser} active={brushMode == "eraser"} onclick={() => { brushMode = "eraser"; }}>Eraser</Button>
+            <Button size="sm" icon={IconUndo} onclick={() => maskCanvas?.undo()}>Undo</Button>
+            <Button size="sm" icon={IconContrast} onclick={() => maskCanvas?.invert()}>Invert</Button>
+            <Button size="sm" icon={IconCircleSlash} onclick={() => maskCanvas?.clear()}>Clear</Button>
+            <Button size="sm" icon={IconSave} active={dirty} disabled={!dirty || saving} onclick={() => { saveMask(); }}>
+              {saving ? "Saving..." : "Save"}
+            </Button>
+          </div>
+          <label class="flex flex-row items-center gap-3 text-sm text-slate-600">
+            Size
+            <input type="range" min="2" max="400" bind:value={brushSize} class="flex-1" />
+            <span class="w-12 text-right">{brushSize}px</span>
+          </label>
+          <span class="text-xs text-slate-500">
+            Saving a mask labels the image as having the tag. Its crops (with and without the mask) are then trained on too.
+          </span>
+        {/if}
       </div>
     {/if}
 
@@ -300,8 +488,16 @@
           <b class="text-green-700">{st.positives}</b> present,
           <b class="text-red-700">{st.negatives}</b> absent,
           <b class="text-amber-700">{st.ambiguous}</b> ambiguous
-          {#if st.confirmed}<span class="text-slate-500">(+{st.confirmed} confirmed)</span>{/if}
+          {#if st.confirmed || st.inferred}
+            <span class="text-slate-500">
+              (+{[st.confirmed && `${st.confirmed} confirmed`, st.inferred && `${st.inferred} inferred`].filter(Boolean).join(", ")})
+            </span>
+          {/if}
         </span>
+        {#if st.crops}
+          <span class="text-slate-500">Crops</span>
+          <span title="Crops of the masked images, trained on along with the images">{st.crops} from the masks</span>
+        {/if}
         <span class="text-slate-500">Errors left</span>
         <span title="The expected number of wrong predictions among the unlabeled images (assuming calibrated probabilities)">
           {#if st.expected_errors === null}
@@ -352,6 +548,12 @@
     </Button>
   {/snippet}
 </Viewer>
+
+{#snippet maskContent(image: ViewerImage)}
+  {#if image.url && image.key == imageKey.value && maskUrl !== undefined && maskUrlFor == imageKey.value}
+    <MaskCanvas bind:this={maskCanvas} bind:dirty imageUrl={image.url} {maskUrl} mode={brushMode} {brushSize} />
+  {/if}
+{/snippet}
 
 <style lang="postcss">
   @reference "./app.css";

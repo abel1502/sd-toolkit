@@ -1,5 +1,6 @@
 import typing
 import pathlib
+import io
 import zlib
 
 import ipywidgets
@@ -7,13 +8,15 @@ import numpy as np
 import traitlets
 from attrs import define, field
 from loguru import logger
+from PIL import Image
 
-from sd_toolkit.tags import TagLike, tag_confidence, tag_origin
-from sd_toolkit.dataset import TaggedImage
+from sd_toolkit.tags import TagLike, Tags, tag_confidence, tag_origin
+from sd_toolkit.dataset import Dataset, TaggedImage
+from sd_toolkit.masks import Mask
 from sd_toolkit.storage import load, save
 from sd_toolkit.autotag.correction import CorrectedTag, TagCorrectionReport, TagCorrector, TagLabel, TagModel
-from sd_toolkit.widgets.base import Messages, use_cattrs
-from sd_toolkit.widgets.viewer import ImageViewerWidget, InfoFunc, MarkStyle
+from sd_toolkit.widgets.base import Buffers, Messages, command, use_cattrs
+from sd_toolkit.widgets.viewer import ImageViewerWidget, InfoFunc, MarkStyle, image_key
 
 
 type SortMode = typing.Literal["uncertain", "changes", "random", "certain"]
@@ -30,14 +33,25 @@ How the unlabeled images are sorted (after the labeled ones):
 type LabelName = typing.Literal["present", "absent", "ambiguous"]
 
 
+def _label_name(label: TagLabel | None) -> LabelName | None:
+    if label is None:
+        return None
+    return "ambiguous" if label.present is None else "present" if label.present else "absent"
+
+
 @define
 class SavedTagLabels:
     """
     The labels made in a `TagCorrectionWidget`, by tag (see `CorrectedTag.key`) and image path, in the order they
-    were first made.
+    were first made. Also the masks drawn (by their digests, like `SavedMasks`), so that they can be restored after
+    loading a dataset checkpoint saved before they were made.
     """
     
     _labels: dict[str, dict[pathlib.Path, TagLabel]] = field(factory=dict)
+    _masks: dict[str, dict[pathlib.Path, str | None]] = field(factory=dict)
+    """
+    By tag and image path: the mask's digest, or `None` if the mask was deleted.
+    """
     
     @classmethod
     def load_or_create(cls, path: pathlib.Path | str) -> SavedTagLabels:
@@ -69,6 +83,16 @@ class SavedTagLabels:
         else:
             labels[path] = label
         return True
+    
+    def masks_of(self, key: str) -> dict[pathlib.Path, str | None]:
+        """
+        Note: Don't modify the result.
+        """
+        
+        return self._masks.get(key, {})
+    
+    def record_mask(self, key: str, path: pathlib.Path, digest: str | None) -> None:
+        self._masks.setdefault(key, {})[path] = digest
 
 
 @define
@@ -93,6 +117,10 @@ class ImageScores:
     """
     
     label: LabelName | None
+    inferred: LabelName | None
+    """
+    The label inferred for the image (see `TagLabel.inferred`), if any.
+    """
     random: bool
     """
     Whether the image was picked at random (see `SortMode`), or labeled as such.
@@ -141,6 +169,16 @@ class RerankMessage:
     pass
 
 
+@define
+class SaveMaskRequest:
+    idx: int
+
+
+@define
+class DeleteMaskMessage:
+    pass
+
+
 _MARK_STYLES: typing.Final[list[MarkStyle | None]] = [
     None,
     MarkStyle("Present", "#16a34a"),
@@ -150,6 +188,7 @@ _MARK_STYLES: typing.Final[list[MarkStyle | None]] = [
     MarkStyle("Predicted present", "#16a34a", dashed=True),
     MarkStyle("Would be added", "#2563eb", dashed=True),
     MarkStyle("Would be removed", "#ea580c", dashed=True),
+    MarkStyle("Inferred from the image it was made from", "#7c3aed", dashed=True),
 ]
 
 
@@ -162,6 +201,11 @@ class TagCorrectionWidget(ImageViewerWidget):
     default, the ones the labels teach the most. The order is only updated every `batch` labels (or on request), so
     that the images don't move around while labeling. The stats show how many errors are likely left among the
     predictions: once it's low enough, apply the results with `apply`.
+    
+    For a dataset with a mask store (see `Dataset`), masks of the tag can be drawn over the images with it, covering
+    everything that makes the tag apply. They add crops of the images as training examples, and labels for the crops
+    made from them (see `TagCorrector.fit`). They're the dataset's masks tagged with the tag, like those of a
+    `MaskWidget` with the tag as `mask_tags` (so the masks made in either are used by both).
     
     The tags are read from the images (the current ones, and the confirmed ones count as labeled, see
     `TagCorrector.fit`), but not changed until `apply`.
@@ -184,6 +228,12 @@ class TagCorrectionWidget(ImageViewerWidget):
     """
     The number of labels since the images were last sorted.
     """
+    masks_enabled: bool = traitlets.Bool(False).tag(sync=True)
+    mask_path: str = traitlets.Unicode("").tag(sync=True)
+    """
+    The current image's mask of the current tag (empty if it has none).
+    """
+    mask_key: str = traitlets.Unicode("").tag(sync=True)
     
     # Traitlets (Py <-> JS)
     auto_advance: bool = traitlets.Bool(True).tag(sync=True)
@@ -197,6 +247,10 @@ class TagCorrectionWidget(ImageViewerWidget):
     _explore: float
     _batch: int
     _progressbar: typing.Callable
+    _mask_dataset: Dataset | None
+    """
+    The dataset the masks are attached to, if it has a mask store.
+    """
     _images: list[TaggedImage]
     """
     The images in the widget, in the dataset's order (see `_build_dataset`).
@@ -224,11 +278,11 @@ class TagCorrectionWidget(ImageViewerWidget):
         progressbar: typing.Callable = lambda x: x,
     ):
         """
-        :param dataset: The images to label and predict.
+        :param dataset: The images to label and predict. Masks can be drawn if it's a `Dataset` with a mask store.
         :param tags: The tags to correct, one at a time (switched in the widget). E.g.
-            `["1boy", sdt.CorrectedTag("wolf_girl", proxies=["wolf_ears"])]`.
-        :param saved_labels: The path to a file where the labels will be saved to and restored from. Highly
-            recommended, since it allows re-running the widget (and `apply`) fully automatically.
+            `["1boy", sdt.CorrectedTag("wolf_girl", proxies=["wolf_ears"])]`. In the style of the dataset's tags.
+        :param saved_labels: The path to a file where the labels (and the masks) will be saved to and restored from.
+            Highly recommended, since it allows re-running the widget (and `apply`) fully automatically.
         :param corrector: The autotagger, the embedding and the settings of the predictions. Note: Computing the
             features of the images the first time takes a while (see `progressbar`).
         :param sort: See `SortMode`. Can be changed in the widget.
@@ -260,6 +314,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         self._explore = explore
         self._batch = batch
         self._progressbar = progressbar
+        self._mask_dataset = dataset if isinstance(dataset, Dataset) and dataset.mask_store is not None else None
         self._images = []
         self._model = None
         self._marks = {}
@@ -276,6 +331,7 @@ class TagCorrectionWidget(ImageViewerWidget):
             auto_advance=auto_advance,
             sort_mode=sort,
             tag_choices=self._tag_choices(),
+            masks_enabled=self._mask_dataset is not None,
         )
         
         self.go_to(self._first_unlabeled)
@@ -290,7 +346,8 @@ class TagCorrectionWidget(ImageViewerWidget):
     
     def labels(self, tag: CorrectedTag | TagLike | None = None) -> dict[pathlib.Path, TagLabel]:
         """
-        The labels of a tag (the current one by default), by image path.
+        Your labels of a tag (the current one by default), by image path (without the inferred ones, see
+        `TagModel.label` for those).
         """
         
         return dict(self._saved.of(self._resolve(tag).key))
@@ -304,6 +361,16 @@ class TagCorrectionWidget(ImageViewerWidget):
         if resolved is self.current_tag and self._model is not None:
             return self._model
         return self._fit(resolved)
+    
+    def mask_of(self, image: TaggedImage, tag: CorrectedTag | TagLike | None = None) -> Mask | None:
+        """
+        The image's mask of a tag (the current one by default), if it has one.
+        """
+        
+        if self._mask_dataset is None:
+            return None
+        mask_tags = self._mask_tags(self._resolve(tag))
+        return next((mask for mask in self._mask_dataset.masks_of(image) if mask.tags.same_paths(mask_tags)), None)
     
     def apply(self) -> dict[str, int]:
         """
@@ -336,7 +403,8 @@ class TagCorrectionWidget(ImageViewerWidget):
         return found
     
     def _fit(self, tag: CorrectedTag) -> TagModel:
-        return self._corrector.fit(self._images, tag, self._saved.of(tag.key), progressbar=self._progressbar)
+        masks = {image.path: mask for image in self._images if (mask := self.mask_of(image, tag)) is not None}
+        return self._corrector.fit(self._images, tag, self._saved.of(tag.key), masks=masks, progressbar=self._progressbar)
     
     def _tag_choices(self) -> list[TagChoice]:
         return [TagChoice(key=tag.key, known=self._corrector.knows(tag)) for tag in self._tags]
@@ -355,6 +423,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         predicted = model.predicted
         present = model.present
         known = model.known
+        inferred = model.inferred
         has_features = model.has_features
         
         marks: dict[pathlib.Path, int] = {}
@@ -362,6 +431,8 @@ class TagCorrectionWidget(ImageViewerWidget):
             label = labels.get(image.path)
             if label is not None:
                 marks[image.path] = {True: 1, False: 2, None: 3}[label.present]
+            elif inferred[row]:
+                marks[image.path] = 8
             elif known[row]:
                 marks[image.path] = 4
             elif not has_features[row] or not model.predicts or not predicted[row] and not present[row]:
@@ -383,7 +454,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         known = model.known[rows]
         has_features = model.has_features[rows]
         pool = np.flatnonzero(~known & has_features)
-        # Note: Confirmed in the tags, or without features
+        # Note: Confirmed in the tags, inferred, or without features
         rest = [images[idx] for idx in np.flatnonzero(known | ~has_features) if images[idx].path not in labels]
         
         uncertainty = model.uncertainty()[rows]
@@ -455,12 +526,59 @@ class TagCorrectionWidget(ImageViewerWidget):
             self._refit()
         return changed
     
+    def _after_change(self, image: TaggedImage) -> None:
+        """
+        Syncs everything that a change of the image's label or mask affects.
+        """
+        
+        with self.hold_sync():
+            self.refresh_marks()
+            self._update_stats()
+            if image is self.current_image:
+                self._on_show(image)
+    
+    # Masks
+    
+    def _mask_tags(self, tag: CorrectedTag) -> Tags:
+        return Tags([tag.tag])
+    
+    def _set_mask(self, image: TaggedImage, source: Image.Image) -> None:
+        """
+        Replaces the image's mask of the current tag (creating it if needed), and labels the image as having the tag
+        (which the mask implies).
+        """
+        
+        assert self._mask_dataset is not None
+        mask = self.mask_of(image)
+        if mask is None:
+            mask = self._mask_dataset.add_mask(image, Mask(source, tags=self._mask_tags(self.current_tag)))
+        else:
+            mask.set_image(source)
+        self._saved.record_mask(self.current_tag.key, image.path, mask.digest)
+        
+        label = self._saved.of(self.current_tag.key).get(image.path)
+        if label is None or label.present is not True:
+            random = label.random if label is not None else image.path in self._random_picks
+            self._saved.set(self.current_tag.key, image.path, TagLabel(True, random=random))
+        self._save()
+        self._refit()
+    
+    def _remove_mask(self, image: TaggedImage) -> None:
+        assert self._mask_dataset is not None
+        mask = self.mask_of(image)
+        if mask is not None:
+            self._mask_dataset.remove_mask(image, mask)
+        self._saved.record_mask(self.current_tag.key, image.path, None)
+        self._save()
+        self._refit()
+    
     messages: typing.ClassVar[Messages] = Messages()
     messages.register_messages(dict(
         set_label=SetLabelMessage,
         set_tag=SetTagMessage,
         set_sort=SetSortMessage,
         rerank=RerankMessage,
+        delete_mask=DeleteMaskMessage,
     ))
     
     @messages.register_handler
@@ -516,7 +634,62 @@ class TagCorrectionWidget(ImageViewerWidget):
     def _do_rerank(self, msg: RerankMessage) -> None:
         self.rerank()
     
+    @messages.register_handler
+    def _do_delete_mask(self, msg: DeleteMaskMessage) -> None:
+        logger.debug(f"Delete mask {msg}")
+        
+        image = self.current_image
+        if image is None or self._mask_dataset is None:
+            return
+        self._remove_mask(image)
+        self._after_change(image)
+    
+    @command
+    def save_mask(self, msg: SaveMaskRequest, buffers: Buffers) -> tuple[None, Buffers]:
+        """
+        Expects the mask PNG as the only buffer.
+        """
+        
+        logger.debug(f"Save mask {msg}")
+        
+        if self._mask_dataset is None:
+            raise ValueError("The dataset has no mask store")
+        if len(buffers) != 1:
+            raise ValueError(f"Expected exactly one buffer, got {len(buffers)}")
+        
+        image = self.dataset[msg.idx]
+        with Image.open(io.BytesIO(bytes(buffers[0]))) as opened:
+            self._set_mask(image, opened.convert("L"))
+        self._after_change(image)
+        return None, []
+    
     # Hooks
+    
+    @typing.override
+    def _prepare_images(self, images: list[TaggedImage]) -> None:
+        if self._mask_dataset is None:
+            return
+        
+        # Restores the saved masks (see `SavedTagLabels`)
+        for tag in self._tags:
+            saved = self._saved.masks_of(tag.key)
+            for image in images:
+                if image.path not in saved:
+                    continue
+                digest = saved[image.path]
+                mask = self.mask_of(image, tag)
+                try:
+                    if digest is None:
+                        if mask is not None:
+                            self._mask_dataset.remove_mask(image, mask)
+                    elif mask is None:
+                        assert self._mask_dataset.mask_store is not None
+                        self._mask_dataset.add_mask(image, Mask(self._mask_dataset.mask_store.get(digest), tags=self._mask_tags(tag)))
+                    elif mask.digest != digest:
+                        assert self._mask_dataset.mask_store is not None
+                        mask.set_image(self._mask_dataset.mask_store.get(digest))
+                except Exception:
+                    logger.exception(f"Failed to restore the saved mask of {tag.key!r} for {image.path}")
     
     @typing.override
     def _build_dataset(self) -> typing.Sequence[TaggedImage]:
@@ -526,6 +699,9 @@ class TagCorrectionWidget(ImageViewerWidget):
     
     @typing.override
     def _on_show(self, image: TaggedImage | None) -> None:
+        mask = self.mask_of(image) if image is not None else None
+        self.mask_path = str(mask.path) if mask is not None and mask.path is not None else ""
+        self.mask_key = image_key(mask.path) if mask is not None and mask.path is not None else ""
         self.queue_start = self._first_unlabeled
         self._update_stats()
         self._refresh_scores()
@@ -533,6 +709,14 @@ class TagCorrectionWidget(ImageViewerWidget):
     @typing.override
     def _mark(self, image: TaggedImage) -> int:
         return self._marks.get(image.path, 0)
+    
+    @typing.override
+    def _image_paths(self) -> typing.Iterable[pathlib.Path]:
+        yield from super()._image_paths()
+        for image in self._images:
+            for tag in self._tags:
+                if (mask := self.mask_of(image, tag)) is not None and mask.path is not None:
+                    yield mask.path
     
     def _update_stats(self) -> None:
         self.stats = self._model.report if self._model is not None else None
@@ -546,11 +730,13 @@ class TagCorrectionWidget(ImageViewerWidget):
             return
         
         label = self._saved.of(self.current_tag.key).get(image.path)
+        inferred = model.label(image) if label is None else None
         existing = image.tags.find_only_or(self.current_tag.tag, None)
         has_features = bool(model.has_features[row])
         ensemble = model.ensemble_probabilities
         self.scores = ImageScores(
-            label=None if label is None else "present" if label.present else "absent" if label.present is False else "ambiguous",
+            label=_label_name(label),
+            inferred=_label_name(inferred) if inferred is not None and inferred.inferred else None,
             random=label.random if label is not None else image.path in self._random_picks,
             probability=float(model.probabilities[row]) if has_features and model.predicts else None,
             ensemble=float(ensemble[row]) if ensemble is not None and has_features else None,
@@ -558,7 +744,7 @@ class TagCorrectionWidget(ImageViewerWidget):
             present=existing is not None,
             confidence=tag_confidence.of(existing) if existing is not None else None,
             origin=tag_origin.of(existing) if existing is not None else None,
-            confirmed=bool(model.known[row]) and label is None,
+            confirmed=bool(model.known[row]) and label is None and inferred is None,
             decided=bool(model.decided()[row]),
         )
 

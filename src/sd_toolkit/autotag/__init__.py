@@ -13,6 +13,7 @@ from .classifier import (
 )
 from .llm import LLMTagger, LLMTaggerConfig, TagVerdict, TextItem
 from .correction import CorrectedTag, TagLabel, TagCorrectionReport, TagModel, TagCorrector
+from .audit import TagAudit, TagAuditRow, TagConflict
 
 __all__ = [
     "Autotagger",
@@ -37,4 +38,7 @@ __all__ = [
     "TagCorrectionReport",
     "TagModel",
     "TagCorrector",
+    "TagAudit",
+    "TagAuditRow",
+    "TagConflict",
 ]
