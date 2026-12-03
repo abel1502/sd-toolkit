@@ -9,6 +9,16 @@ export type WidgetProps<T extends Record<string, any>> = {
   experimental: Experimental,
 };
 
+const MOUNT_TARGET_KEY = "sdToolkitWidget";
+
+/**
+ * The element the widget containing `element` is mounted into. Svelte's delegated event handlers (e.g. `onkeydown`)
+ * are attached to it (and to the document), so stopping an event below it disables them.
+ */
+export function mountTargetOf(element: HTMLElement): HTMLElement {
+  return element.closest<HTMLElement>(`[data-sd-toolkit-widget]`) ?? element;
+}
+
 /**
  * Defines the widget module. All the widgets share a single bundle, so the component
  * to render is picked based on the `_component` trait.
@@ -25,6 +35,7 @@ export function defineWidget(components: Record<string, Component<WidgetProps<an
           return;
         }
 
+        el.dataset[MOUNT_TARGET_KEY] = name;
         let app = mount(Widget, {
           target: el,
           props: { model, experimental },

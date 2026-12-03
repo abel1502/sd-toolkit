@@ -374,6 +374,27 @@ class ImageViewerWidget(BaseWidget):
         
         return self._source
     
+    def is_reviewed(self, image: TaggedImage) -> bool:
+        """
+        Whether the image was reviewed in the widget, as recorded in its saved file. What counts as reviewed depends
+        on the widget (see `skip_reviewed`).
+        
+        :raises TypeError: If the widget doesn't track which images were reviewed.
+        """
+        
+        if type(self)._is_reviewed is ImageViewerWidget._is_reviewed:
+            raise TypeError(f"{type(self).__name__} doesn't track which images were reviewed")
+        
+        return self._is_reviewed(image)
+    
+    def reviewed(self) -> list[TaggedImage]:
+        """
+        The reviewed images (see `is_reviewed`), e.g. for `TagCorrector.audit`. Taken from `source`, so they include
+        the ones the widget doesn't show (e.g. those of `ConfidenceReviewWidget` that have nothing left to review).
+        """
+        
+        return [image for image in self._source if self.is_reviewed(image)]
+    
     @property
     def current_image(self) -> TaggedImage | None:
         if self.image_idx in range(len(self._dataset)):

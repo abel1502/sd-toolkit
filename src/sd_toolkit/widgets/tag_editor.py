@@ -21,6 +21,14 @@ class TagEdit:
     initial: Tags
     final: Tags
     
+    @property
+    def is_unchanged(self) -> bool:
+        """
+        Whether the image was only reviewed, without changing its tags (see `TagEditorWidget`'s `save_unchanged`).
+        """
+        
+        return self.initial == self.final
+    
     def apply_diff(self, tags: Tags) -> None:
         """
         Applies the changes between `initial` and `final` to `tags` (in-place).
@@ -40,7 +48,8 @@ class TagEdit:
 @define
 class SavedTagEdits:
     """
-    The edits made in a `TagEditorWidget`: for each edited image, its tags before and after editing.
+    The edits made in a `TagEditorWidget`: for each edited image, its tags before and after editing. The images
+    reviewed without changing their tags have an edit with the same tags before and after (see `TagEdit.is_unchanged`).
     
     Unlike `SavedTagReview` (which only concerns a known set of tags), this can describe arbitrary
     changes, so it can't be reapplied unconditionally. By default, an edit is only reapplied if the
@@ -64,13 +73,13 @@ class SavedTagEdits:
     def has(self, image: TaggedImage) -> bool:
         return image.path in self._edits
     
-    def record(self, image: TaggedImage, initial: Tags) -> None:
+    def record(self, image: TaggedImage, initial: Tags, *, keep_unchanged: bool = False) -> None:
         """
         Records the image's current tags as the result of editing `initial`.
-        If they are equal, the edit is forgotten instead.
+        If they are equal, the edit is forgotten instead, unless `keep_unchanged` is set (i.e. the image was reviewed).
         """
         
-        if image.tags == initial:
+        if image.tags == initial and not keep_unchanged:
             self._edits.pop(image.path, None)
             return
         
@@ -231,6 +240,8 @@ class TagEditorWidget(ImageViewerWidget):
         info: InfoFunc | None = None,
         show_new_images: bool = True,
         start_idx: int = 0,
+        skip_reviewed: bool = False,
+        save_unchanged: bool = True,
         grid: bool = False,
         out: ipywidgets.Output | None = None,
     ):
@@ -248,6 +259,10 @@ class TagEditorWidget(ImageViewerWidget):
         :param info: Computes additional properties to display for each image.
         :param show_new_images: Whether to show the new images made from the images. See `ImageViewerWidget`.
         :param start_idx: The image to start at.
+        :param skip_reviewed: If `True`, starts at the first image at or after `start_idx` that wasn't edited or
+            reviewed yet.
+        :param save_unchanged: Whether leaving an image without changing its tags records it as reviewed (see
+            `is_reviewed`). Can be toggled in the widget.
         :param grid: Whether to start in the grid view (it can be toggled in the widget).
         :param out: If specified, the output of event handlers will be captured into it.
         """
@@ -277,8 +292,10 @@ class TagEditorWidget(ImageViewerWidget):
             info=info,
             show_new_images=show_new_images,
             start_idx=start_idx,
+            skip_reviewed=skip_reviewed,
             grid=grid,
             out=out,
+            save_unchanged=save_unchanged,
             vocabulary=sorted({tag.to_hierarchical_str() for tag in all_tags}),
             actions=[
                 ActionInfo(label=action.label, hotkey=action.hotkey and action.hotkey.upper())
@@ -288,6 +305,7 @@ class TagEditorWidget(ImageViewerWidget):
                 None,
                 MarkStyle("Edited", "#2563eb"),
                 MarkStyle("Saved edits not applied", "#ea580c"),
+                MarkStyle("Reviewed", "#16a34a"),
             ],
         )
     
@@ -366,6 +384,11 @@ class TagEditorWidget(ImageViewerWidget):
         self._conflicts.discard(image.path)
         
         with self.hold_sync():
+            # The new tags are suggested for the other images too
+            new_vocabulary = set(self.vocabulary) | {tag.to_hierarchical_str() for tag in image.tags}
+            if len(new_vocabulary) != len(self.vocabulary):
+                self.vocabulary = sorted(new_vocabulary)
+            
             self.error = ""
             self._on_show(image)
             self._update_mark(image)
@@ -381,14 +404,31 @@ class TagEditorWidget(ImageViewerWidget):
         )
     
     @typing.override
+    def _is_reviewed(self, image: TaggedImage) -> bool:
+        # Note: The saved edits of the conflicts weren't applied, so their current tags weren't reviewed
+        return self._saved.has(image) and image.path not in self._conflicts
+    
+    @typing.override
     def _on_show(self, image: TaggedImage | None) -> None:
         self.tags = TagDisplay.of_all(image.tags) if image is not None else []
+    
+    @typing.override
+    def _on_leave(self, image: TaggedImage) -> None:
+        # Note: Edits are recorded immediately, so only the unchanged images are left to record here. The conflicts
+        # are left alone, so that leaving them doesn't replace their saved edits.
+        if self.save_unchanged and not self._saved.has(image):
+            self._saved.record(image, self._originals[image.path], keep_unchanged=True)
+            self._save()
+            self._update_mark(image)
     
     @typing.override
     def _mark(self, image: TaggedImage) -> int:
         if image.path in self._conflicts:
             return 2
-        return int(self._saved.has(image))
+        edit = self._saved.get(image)
+        if edit is None:
+            return 0
+        return 3 if edit.is_unchanged else 1
 
 
 __all__ = [

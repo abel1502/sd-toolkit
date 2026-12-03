@@ -4,6 +4,7 @@
 
   import { enabledHotkeys, dispatchShortcut, type Shortcut, type ShortcutHelp } from "./hotkeys";
   import Toggle from "./Toggle.svelte";
+  import { mountTargetOf } from "./anywidget.svelte";
 
   interface Props {
     shortcuts: Shortcut[];
@@ -51,11 +52,14 @@
 
   // Note: Keys that aren't shortcuts would otherwise reach the notebook, whose own (unmodified) shortcuts are easy to
   // trigger by accident (e.g. X cuts the cell in VS Code).
-  // That's done in the bubble phase on the widget, after its own elements have handled the key. In VS Code, the
-  // keys are forwarded to the editor from the bubble phase on the window (without checking `defaultPrevented`).
+  // That's done in the bubble phase on the widget's mount target, after the widget has handled the key: Svelte's own
+  // handlers (e.g. `onkeydown` on an input) are delegated to that element (registered there at mount, so before this
+  // listener), and stopping the key any lower would disable them. It can't be any higher either: JupyterLab handles
+  // its shortcuts on the document, and VS Code forwards the keys to the editor from the bubble phase on the window
+  // (without checking `defaultPrevented`).
   $effect(() => {
     if (!container || !hotkeysEnabled) return;
-    const element = container;
+    const element = mountTargetOf(container);
     element.addEventListener("keydown", blockNotebookKey);
     element.addEventListener("keyup", blockNotebookKey);
     return () => {

@@ -36,13 +36,14 @@
   let suggestions: string[] = $derived.by(() => {
     if (!fragment) return [];
 
+    const exactMatches: string[] = [];
     const prefixMatches: string[] = [];
     const otherMatches: string[] = [];
 
     for (const [tag, normalized] of normalizedVocabulary) {
-      if (normalized == fragment && !present.has(tag)) continue;
-
-      if (normalized.startsWith(fragment) || normalized.includes("::" + fragment)) {
+      if (normalized == fragment) {
+        exactMatches.push(tag);
+      } else if (normalized.startsWith(fragment) || normalized.includes("::" + fragment)) {
         prefixMatches.push(tag);
         if (prefixMatches.length >= MAX_SUGGESTIONS) break;
       } else if (otherMatches.length < MAX_SUGGESTIONS && normalized.includes(fragment)) {
@@ -50,7 +51,7 @@
       }
     }
 
-    return [...prefixMatches, ...otherMatches].slice(0, MAX_SUGGESTIONS);
+    return [...exactMatches, ...prefixMatches, ...otherMatches].slice(0, MAX_SUGGESTIONS);
   });
 
   $effect(() => {
