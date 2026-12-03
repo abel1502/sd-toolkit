@@ -248,6 +248,15 @@ class RevertImageMessage:
 # unless it's specified in the group definitions.
 # TODO: Infer the categories for the group definition tags?
 class TagReviewWidget(ImageViewerWidget):
+    """
+    A widget for manually tagging images with a fixed set of tags, organized into groups (see `TagGroup`), which
+    can be toggled with the mouse or with hotkeys. Previously known as `TaggerWidget`.
+    
+    The choices are recorded as soon as they're made (and when leaving an unchanged image, if `save_unchanged` is
+    set), and re-applied whenever the widget is created again (see `saved_choices`). Only the tags from the groups
+    are affected, the other tags of the images are left as they are.
+    """
+    
     _component: str = traitlets.Unicode("tag_review").tag(sync=True)
     
     # Traitlets (Py -> JS)
