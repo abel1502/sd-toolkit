@@ -414,7 +414,15 @@
 </script>
 
 
-<div class="@container flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black" bind:clientWidth={width}>
+<!--
+  Focusable, so that clicks on the non-interactive parts move the focus into the widget. Otherwise, VS Code focuses the
+  first focusable element of the output itself (e.g. a cell of the grid above the visible ones), scrolling to it.
+-->
+<div
+  class="@container flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black outline-none"
+  tabindex="-1"
+  bind:clientWidth={width}
+>
   {#if grid.value && imageCount.value > 0}
     <GridView
       {experimental}

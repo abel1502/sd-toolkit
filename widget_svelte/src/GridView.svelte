@@ -165,6 +165,18 @@
     });
   });
 
+  // The browser resets the scroll position when the element is detached and attached again, without a scroll event.
+  // Notebooks do that to outputs (e.g. when the focus changes), so the position is restored when the grid shows up again
+  // (the height goes to 0 while it's detached).
+  $effect(() => {
+    if (viewHeight == 0) return;
+    untrack(() => {
+      if (initiallyRevealed && scroller && scroller.scrollTop != scrollTop) {
+        scroller.scrollTop = scrollTop;
+      }
+    });
+  });
+
   // Keeps the cursor in view when moving it with the keyboard
   $effect(() => {
     const idx = cursor;
