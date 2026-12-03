@@ -228,6 +228,24 @@
     viewState.gridScroll = gridScroll;
   });
 
+  /**
+   * Keeps the height the user resized the main area to, so that it's the same in both views (each has its own element,
+   * which is re-created on switching) and when the widget is rendered again. Only a resize by the user (or by this)
+   * sets the element's inline height.
+   */
+  function rememberHeight(element: HTMLElement) {
+    if (viewState.areaHeight) {
+      element.style.height = viewState.areaHeight;
+    }
+    const observer = new ResizeObserver(() => {
+      if (element.style.height) {
+        viewState.areaHeight = element.style.height;
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }
+
   function showGrid() {
     gridCursor = Math.max(0, Math.min(imageIdx.value, imageCount.value - 1));
     // Centered on the current image
@@ -396,12 +414,13 @@
 </script>
 
 
-<div class="flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black" bind:clientWidth={width}>
+<div class="@container flex flex-col w-full resize-x min-w-2xl max-w-full p-4 border rounded-lg bg-white shadow-sm overflow-hidden text-black" bind:clientWidth={width}>
   {#if grid.value && imageCount.value > 0}
     <GridView
       {experimental}
       loader={gridLoader}
       class={["resize-y min-h-48 overflow-hidden", areaClass].join(" ")}
+      {@attach rememberHeight}
       count={imageCount.value}
       marks={imageMarks.value}
       markStyles={markStyles.value}
@@ -432,9 +451,10 @@
         The dataset is empty
       </div>
     {:else}
-      <div class={["flex flex-row gap-6 resize-y min-h-48 overflow-hidden", areaClass]} transition:slide>
+      <div class={["flex flex-row gap-6 resize-y min-h-48 overflow-hidden", areaClass]} {@attach rememberHeight} transition:slide>
+        <!-- Note: The image stops growing at a share of the widget's width (the `@container`), however tall the area is -->
         <ImagePreview
-          class="h-full max-h-[70vw] shrink-0"
+          class="h-full max-h-[40cqw] shrink-0"
           url={imageUrl}
           mime={imageMime}
           deferred={imageDeferred}

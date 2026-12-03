@@ -1,4 +1,4 @@
-from .autotagger import Autotagger, AutotaggerConfig
+from .autotagger import Autotagger, AutotaggerConfig, UnsupportedMediaError
 from .bdtm import BDTMAutotagger, BDTMAutotaggerConfig
 from .classifier import (
     ClassifierAutotagger,
@@ -18,6 +18,7 @@ from .audit import TagAudit, TagAuditRow, TagConflict
 __all__ = [
     "Autotagger",
     "AutotaggerConfig",
+    "UnsupportedMediaError",
     "BDTMAutotagger",
     "BDTMAutotaggerConfig",
     "ClassifierAutotagger",

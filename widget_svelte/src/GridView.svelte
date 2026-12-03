@@ -52,6 +52,8 @@
     onaction,
     notice = null,
     class: extraClass = "",
+    // Note: Passes the attachments (`{@attach}`) on to the root element
+    ...rest
   }: Props = $props();
 
   const GAP = 12;
@@ -195,7 +197,7 @@
   }
 </script>
 
-<div class={["flex flex-col", extraClass]}>
+<div class={["flex flex-col", extraClass]} {...rest}>
   <div
     class="flex-1 min-h-0 overflow-y-auto rounded-lg border border-gray-300 bg-white"
     bind:this={scroller}

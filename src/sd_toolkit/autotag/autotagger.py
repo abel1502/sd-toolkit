@@ -5,10 +5,19 @@ import pathlib
 from abc import ABC, abstractmethod
 
 from attrs import define
-from PIL import Image, ImageOps
+from loguru import logger
+from PIL import Image, ImageOps, UnidentifiedImageError
 
+from sd_toolkit import media
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import Tags
+
+
+class UnsupportedMediaError(ValueError):
+    """
+    Raised by an autotagger for a file it can't tag at all (e.g. a video or an ugoira for one that only takes images).
+    `Autotagger.autotag_dataset` skips such files.
+    """
 
 
 @define(kw_only=True)
@@ -50,10 +59,15 @@ class Autotagger[ConfigT: AutotaggerConfig](ABC):
     def load_rgb_image(path: pathlib.Path) -> Image.Image:
         """
         Loads an image as RGB for a model: in its EXIF orientation, with the transparency composited against white.
+        
+        :raises UnsupportedMediaError: If the file isn't an image PIL can read (e.g. a video or an ugoira).
         """
         
-        with Image.open(path) as opened:
-            image = opened.copy()
+        try:
+            with media.open_image(path) as opened:
+                image = opened.copy()
+        except UnidentifiedImageError as e:
+            raise UnsupportedMediaError(f"Cannot read {path} as an image") from e
         
         image = ImageOps.exif_transpose(image)
         
@@ -115,18 +129,28 @@ class Autotagger[ConfigT: AutotaggerConfig](ABC):
         progressbar: typing.Callable[[T], typing.Iterable[TaggedImage]] = lambda x: x,
     ) -> T:
         """
-        Autotags every image in the dataset.
+        Autotags every image in the dataset. The ones the autotagger doesn't support (see `UnsupportedMediaError`) are
+        skipped with a warning.
         
         :returns: The same dataset, returned for convenient chaining.
         """
         
+        skipped = 0
         for image in progressbar(dataset):
-            self.autotag_image(image, config)
+            try:
+                self.autotag_image(image, config)
+            except UnsupportedMediaError as e:
+                logger.warning(f"Skipping {image.path}: {e}")
+                skipped += 1
+        
+        if skipped:
+            logger.warning(f"Skipped {skipped} unsupported files")
         
         return dataset
 
 
 __all__ = [
+    "UnsupportedMediaError",
     "AutotaggerConfig",
     "Autotagger",
 ]

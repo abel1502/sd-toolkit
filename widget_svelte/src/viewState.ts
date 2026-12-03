@@ -9,6 +9,8 @@ export interface ViewState {
   gridCursor: number | null;
   /** The scroll position of the grid view (`null` to center it on the cursor). */
   gridScroll: number | null;
+  /** The height of the main area, if the user has resized it (as a CSS value). Shared by the image and grid views. */
+  areaHeight: string | null;
 }
 
 const KEY = Symbol.for("sd_toolkit.view_states");
@@ -20,7 +22,7 @@ const states: WeakMap<object, ViewState> = ((globalThis as StatesGlobal)[KEY] ??
 export function viewStateOf(model: object): ViewState {
   let state = states.get(model);
   if (!state) {
-    state = { gridCursor: null, gridScroll: null };
+    state = { gridCursor: null, gridScroll: null, areaHeight: null };
     states.set(model, state);
   }
   return state;
