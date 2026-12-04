@@ -36,6 +36,7 @@
   - Here or in idofront. In fact, maybe merge idofront into here?
 - Speed up AI stuff? TensorRT? ONNX?
 - See ToriiGate (finetuned small qwen) for caption generation
+  - Or try new Qwen 4
 - CLI
   - Some commands specific to me:
     - `_process_civitai.py`, `_add_metadata.py`
@@ -43,3 +44,7 @@
     - "set up a directory for a lora" (templated `./scrape.ps1` + `.vscode` + `anima/[name].ipynb`)
     - May need to be at least partially defined within user config
 - Video support in some way?
+- Mutually exclusive group in TagReviewWidget?
+- Tag editing in any widget?
+  - Convenient, but breaks the paradigm
+- Make the grid view more useful
