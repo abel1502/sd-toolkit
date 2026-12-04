@@ -156,7 +156,7 @@ class TrainingConfig:
         if dataset:
             self.dataset.write_raw(self.image_dir, naming_strategy=FlatNaming(), overwrite=True)
         if config:
-            with self.config_toml_path.open("w", encoding="utf-8") as f:
+            with self.config_toml_path.open("w", encoding="utf-8", newline="\n") as f:
                 tomlkit.dump(self.config_toml, f)
         if protected_tags:
             pathlib.Path(self.protected_tags_file).write_text(self.protected_tags.to_plain(trailing_comma=False), encoding="utf-8")
