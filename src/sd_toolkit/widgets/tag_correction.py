@@ -10,7 +10,7 @@ from attrs import define, field
 from loguru import logger
 from PIL import Image
 
-from sd_toolkit.tags import TagLike, Tags, tag_confidence, tag_origin
+from sd_toolkit.tags import TagLike, Tags, TagsLike, tag_confidence, tag_origin
 from sd_toolkit.dataset import Dataset, TaggedImage
 from sd_toolkit.masks import Mask
 from sd_toolkit.storage import load, save
@@ -372,14 +372,26 @@ class TagCorrectionWidget(ImageViewerWidget):
         mask_tags = self._mask_tags(self._resolve(tag))
         return next((mask for mask in self._mask_dataset.masks_of(image) if mask.tags.same_paths(mask_tags)), None)
     
-    def apply(self) -> dict[str, int]:
+    def apply(
+        self,
+        *,
+        include: TagsLike | None = None,
+        exclude: TagsLike | None = None,
+    ) -> dict[str, int]:
         """
-        Sets the tags of the images to the labels and the predictions, for all the tags (see `TagModel.apply`).
+        Sets the tags of the images to the labels and the predictions (see `TagModel.apply`), for all the tags or
+        some of them.
         
+        :param include: The tags to apply. Defaults to all the widget's tags.
+        :param exclude: The tags not to apply (takes precedence over `include`).
         :returns: The number of images changed, by tag.
         """
         
-        result = {tag.key: self._fit(tag).apply(self._images) for tag in self._tags}
+        included = {self._resolve(tag).key for tag in Tags.cast(include)} if include is not None else {tag.key for tag in self._tags}
+        excluded = {self._resolve(tag).key for tag in Tags.cast(exclude)} if exclude is not None else set()
+        # Note: In the widget's order, regardless of the order of `include`
+        tags = [tag for tag in self._tags if tag.key in included and tag.key not in excluded]
+        result = {tag.key: self._fit(tag).apply(self._images) for tag in tags}
         self.refresh()
         return result
     
