@@ -191,6 +191,8 @@ class TimmModel:
         if weights is None:
             import timm
             import timm.data
+            # Registers the creators of the built-in taggers, since `sd_toolkit` loads it lazily
+            import sd_toolkit.autotag.classifier
             
             logger.info(f"Loading {self.name!r} on {self.device}")
             create = self._creators.get(self.name)
