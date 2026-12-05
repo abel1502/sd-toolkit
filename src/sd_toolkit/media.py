@@ -12,7 +12,6 @@ import zipfile
 import functools
 import fractions
 
-import av
 from loguru import logger
 from PIL import Image
 
@@ -178,6 +177,7 @@ def _video_frame_pts(path: pathlib.Path, version: int) -> tuple[tuple[int, ...],
     # Note: `version` is only here to invalidate the cache when the file changes.
     # The timestamps come from demuxing (without decoding), so this is relatively cheap.
     
+    import av
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         pts = sorted(packet.pts for packet in container.demux(stream) if packet.pts is not None)
@@ -191,6 +191,7 @@ def _read_video_frame(path: pathlib.Path, idx: int) -> Image.Image:
     pts, _ = _video_frame_pts(path, _version(path))
     target = pts[idx]
     
+    import av
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         stream.thread_type = "AUTO"
@@ -225,6 +226,7 @@ def to_compatible_mp4(path: pathlib.Path) -> bytes:
     
     result = io.BytesIO()
     
+    import av
     with av.open(str(path)) as source, av.open(result, "w", format="mp4") as dest:
         in_video = source.streams.video[0]
         in_audio = source.streams.audio[0] if source.streams.audio else None
@@ -374,6 +376,7 @@ def media_size(path: pathlib.Path) -> tuple[int, int]:
     
     match media_kind(path):
         case "video":
+            import av
             with av.open(str(path)) as container:
                 stream = container.streams.video[0]
                 return stream.codec_context.width, stream.codec_context.height
@@ -391,6 +394,7 @@ def duration(path: pathlib.Path) -> float:
     
     match media_kind(path):
         case "video":
+            import av
             with av.open(str(path)) as container:
                 if container.duration is not None:
                     return container.duration / av.time_base

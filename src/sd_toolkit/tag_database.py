@@ -9,7 +9,8 @@ import re
 import functools
 
 import numpy as np
-import pandas as pd
+if typing.TYPE_CHECKING:
+    import pandas as pd
 from attrs import define, field
 from loguru import logger
 
@@ -219,6 +220,7 @@ class DanbooruTagDatabase:
             if self.path is None:
                 raise ValueError("The database has neither a path nor data")
             logger.debug(f"Loading the danbooru tag database from {self.path}")
+            import pandas as pd
             self._data = self._validate(pd.read_parquet(self.path))
         return self._data
     

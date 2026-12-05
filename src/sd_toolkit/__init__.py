@@ -1,5 +1,6 @@
 import os
 import sys
+
 from loguru import logger
 
 if os.environ.get("SD_TOOLKIT_SILENCE", "0") == "1":

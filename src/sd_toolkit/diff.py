@@ -1,13 +1,13 @@
 import typing
 import pathlib
+from functools import partial
+import itertools
 
 import rich
 from rich.text import Text as RichText
 import attrs
 from attrs import define, field
 from loguru import logger
-from functools import partial
-import itertools
 
 from sd_toolkit.tags import Tag, Tags, TagsLike, TagFormatHook
 from sd_toolkit.dataset import Dataset, TaggedImage

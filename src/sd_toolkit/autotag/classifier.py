@@ -12,7 +12,10 @@ import json
 from abc import ABC, abstractmethod
 
 import numpy as np
-import pandas as pd
+if typing.TYPE_CHECKING:
+    import pandas as pd
+    import torch
+    import onnxruntime
 from attrs import define, field, frozen, validators
 from frozendict import frozendict
 from PIL import Image
@@ -23,9 +26,6 @@ from sd_toolkit.tags import Tag, Tags, TagCategory, tag_category, tag_confidence
 from sd_toolkit.autotag.autotagger import Autotagger, AutotaggerConfig
 from sd_toolkit.timm_model import TimmModel, empty_cuda_cache, resolve_device
 from sd_toolkit.embeddings import TimmEmbedding, TimmLogits
-if typing.TYPE_CHECKING:
-    import torch
-    import onnxruntime
 
 
 type LabelCategory = typing.Literal["general", "character", "copyright", "artist", "meta", "year", "rating"]
@@ -150,6 +150,8 @@ class TimmTagger(TaggerModel):
     @typing.override
     def _load_labels(self) -> TaggerLabels:
         # Note: The rows are in the output order. The `tag_id` column has Danbooru's tag IDs, not output indexes
+        import pandas as pd
+        
         frame = pd.read_csv(_download(self.labels_repo_id, "selected_tags.csv", self.labels_revision), usecols=["name", "category"])
         return TaggerLabels(
             names=tuple(frame["name"]),
@@ -603,6 +605,8 @@ class ClassifierAutotagger(Autotagger[ClassifierAutotaggerConfig]):
             in order). See `TaggerModel.labels` for their categories. Ignores the thresholds and the categories of
             `config`.
         """
+        
+        import pandas as pd
         
         return pd.DataFrame(self._probabilities(images, config), columns=list(config.tagger_model.labels.names))
     

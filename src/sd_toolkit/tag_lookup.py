@@ -4,7 +4,8 @@ import re
 
 from attrs import define, field
 from attrs.validators import instance_of
-import pandas as pd
+if typing.TYPE_CHECKING:
+    import pandas as pd
 
 from sd_toolkit.tags import Tag, Tags, TagsLike, TagCategory, tag_category
 
@@ -171,6 +172,8 @@ class TableTagLookup(TagLookup):
         Same as `from_dataframe`, but reads the dataset from a parquet file.
         """
         
+        import pandas as pd
+        
         return cls.from_dataframe(
             pd.read_parquet(path),
             tag_col=tag_col,
@@ -208,6 +211,8 @@ class TableTagLookup(TagLookup):
     
     @classmethod
     def _normalize_category(cls, value: typing.Any) -> TagCategory:
+        import pandas as pd
+        
         if value is None or (not isinstance(value, str) and pd.isna(value)):
             return "unknown"
         

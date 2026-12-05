@@ -13,7 +13,8 @@ import math
 from attrs import define, field
 from PIL import Image
 from loguru import logger
-import requests
+if typing.TYPE_CHECKING:
+    import requests
 
 from sd_toolkit.dataset import TaggedImage
 from sd_toolkit.tags import TagsLike, Tags, tag_confidence
@@ -62,6 +63,7 @@ class OpenAIChatClient:
         """
         
         self.base_url = base_url.rstrip("/")
+        import requests
         self.session = session or requests.Session()
         self.timeout = timeout
         if api_key is not None:

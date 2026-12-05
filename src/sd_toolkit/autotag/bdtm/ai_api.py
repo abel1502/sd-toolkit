@@ -5,7 +5,6 @@ import enum
 import attrs
 from attrs import define, field
 import cattrs
-import anyquests as requests
 if typing.TYPE_CHECKING:
     import requests
 
@@ -161,7 +160,8 @@ class BDTMAPIClient:
         timeout: float | tuple[float, float] = 60.0,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.session = session or requests.Session()
+        import anyquests
+        self.session = session or anyquests.Session()
         self.timeout = timeout
 
     def close(self) -> None:

@@ -2,7 +2,8 @@ import typing
 import pathlib
 
 from attrs import define, field
-import ipywidgets
+if typing.TYPE_CHECKING:
+    import ipywidgets
 
 from sd_toolkit.tags import Tags, tag_confidence, tag_origin
 from sd_toolkit.config import Config
@@ -25,6 +26,8 @@ class TaggedImage:
         return self.apply_metadata(Metadata.clear)
     
     def preview(self) -> ipywidgets.Image | ipywidgets.Video:
+        import ipywidgets
+        
         match self.media_kind:
             case "video":
                 return ipywidgets.Video(value=self.path.read_bytes(), format=self.path.suffix.removeprefix(".").lower())
