@@ -12,6 +12,7 @@ from PIL import Image
 if typing.TYPE_CHECKING:
     from sd_toolkit.tag_database import DanbooruTagDatabase
     from sd_toolkit.training import Prompt, TrainedModel, LoraType
+    from sd_toolkit.training.lora_file import TagFilter
 
 
 class Config:
@@ -120,6 +121,15 @@ class Config:
             cfg_scale=4.0,
         )
     
+    @property
+    def lora_prune_tags_filter(self) -> TagFilter:
+        """
+        The tags `sdt lora prune-tags` keeps when no selection is given on the command line,
+        e.g. `TagFilter(["@*"], mode="glob", keep=True)`.
+        """
+
+        self._fail()
+
     # TODO: Support loading the database from Hugging Face (by default), and upload ours there (built from an assortment of available datasets)
     @property
     def danbooru_tag_database(self) -> DanbooruTagDatabase:
