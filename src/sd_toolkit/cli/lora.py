@@ -8,6 +8,7 @@ from cyclopts import Parameter, Group, validators
 from rich.console import Console
 from rich.markup import escape
 
+from sd_toolkit.tags import Tags
 from sd_toolkit.config import Config
 from sd_toolkit.training.lora_file import (
     PatternMode,
@@ -31,6 +32,15 @@ _mode_group = Group("Pattern mode", validator=validators.MutuallyExclusive())
 def _error(message: str) -> typing.NoReturn:
     _err_console.print(f"[red]Error:[/] {escape(message)}")
     sys.exit(1)
+
+
+def _split_patterns(patterns: list[str], mode: PatternMode) -> list[str]:
+    """Each pattern may hold several tags, in any format `Tags.cast` accepts (e.g. "a, b, c")"""
+
+    # Commas and braces mean something else in regular expressions
+    if mode == PatternMode.REGEX:
+        return patterns
+    return list(dict.fromkeys(str(tag) for pattern in patterns for tag in Tags.cast(pattern)))
 
 
 def _print_tags(title: str, style: str, tags: dict[str, int]) -> None:
@@ -84,9 +94,11 @@ def prune_tags(
     output
         Where to write the result. Defaults to the input with ``_pruned`` appended to the stem.
     keep
-        Tags to keep, dropping all others.
+        Tags to keep, dropping all others. Except in regex mode, each argument may hold several (comma-separated or
+        hierarchical) tags.
     drop
-        Tags to drop, keeping all others.
+        Tags to drop, keeping all others. Except in regex mode, each argument may hold several (comma-separated or
+        hierarchical) tags.
     keep_all
         Keep all tags.
     drop_all
@@ -123,7 +135,8 @@ def prune_tags(
 
     try:
         if patterns is not None:
-            tag_filter = TagFilter(patterns, mode=pattern_mode or PatternMode.LITERAL, keep=keep is not None)
+            pattern_mode = pattern_mode or PatternMode.LITERAL
+            tag_filter = TagFilter(_split_patterns(patterns, pattern_mode), mode=pattern_mode, keep=keep is not None)
         elif keep_all:
             tag_filter = TagFilter.keep_all()
         elif drop_all:
