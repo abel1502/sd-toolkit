@@ -1,10 +1,9 @@
 import cyclopts
 
-from sd_toolkit.cli import lora
-
 
 app = cyclopts.App(name="sdt", help="SD-Toolkit command line utilities.")
-app.command(lora.app)
+# Subcommands are imported lazily, see `sd_toolkit.cli.lora`
+app.command("sd_toolkit.cli.lora:app", name="lora", help="LoRA file utilities.")
 
 
 def main() -> None:

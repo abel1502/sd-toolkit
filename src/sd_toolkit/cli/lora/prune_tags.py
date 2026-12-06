@@ -1,11 +1,8 @@
 import typing
 import pathlib
-import sys
 import re
 
-import cyclopts
 from cyclopts import Parameter, Group, validators
-from rich.console import Console
 from rich.markup import escape
 
 from sd_toolkit.tags import Tags
@@ -18,20 +15,11 @@ from sd_toolkit.training.lora_file import (
     default_redaction_message,
     prune_tags_in_file,
 )
+from sd_toolkit.cli._common import console, err_console, error
 
-
-app = cyclopts.App(name="lora", help="LoRA file utilities.")
-
-_console = Console()
-_err_console = Console(stderr=True)
 
 _selection_group = Group("Tag selection", validator=validators.MutuallyExclusive())
 _mode_group = Group("Pattern mode", validator=validators.MutuallyExclusive())
-
-
-def _error(message: str) -> typing.NoReturn:
-    _err_console.print(f"[red]Error:[/] {escape(message)}")
-    sys.exit(1)
 
 
 def _split_patterns(patterns: list[str], mode: PatternMode) -> list[str]:
@@ -44,11 +32,11 @@ def _split_patterns(patterns: list[str], mode: PatternMode) -> list[str]:
 
 
 def _print_tags(title: str, style: str, tags: dict[str, int]) -> None:
-    _console.print(f"[bold {style}]{title} ({len(tags)}):[/]", end=" ")
+    console.print(f"[bold {style}]{title} ({len(tags)}):[/]", end=" ")
     if not tags:
-        _console.print("[dim]none[/]")
+        console.print("[dim]none[/]")
         return
-    _console.print(", ".join(f"[{style}]{escape(tag)}[/] [dim]({count})[/]" for tag, count in tags.items()))
+    console.print(", ".join(f"[{style}]{escape(tag)}[/] [dim]({count})[/]" for tag, count in tags.items()))
 
 
 def _print_report(result: TagPruneResult) -> None:
@@ -60,12 +48,11 @@ def _print_report(result: TagPruneResult) -> None:
 def _print_leftovers(result: TagPruneResult) -> None:
     if not result.leftovers:
         return
-    _err_console.print("[bold yellow]Warning:[/] dropped tags still appear elsewhere in the metadata:")
+    err_console.print("[bold yellow]Warning:[/] dropped tags still appear elsewhere in the metadata:")
     for occurrence in result.leftovers:
-        _err_console.print(f"  [red]{escape(occurrence.tag)}[/] in [cyan]{escape(occurrence.location)}[/]")
+        err_console.print(f"  [red]{escape(occurrence.tag)}[/] in [cyan]{escape(occurrence.location)}[/]")
 
 
-@app.command(alias="prune_tags")
 def prune_tags(
     input: typing.Annotated[pathlib.Path, Parameter(validator=validators.Path(exists=True, dir_okay=False))],
     output: typing.Annotated[pathlib.Path | None, Parameter(alias="-o")] = None,
@@ -124,12 +111,12 @@ def prune_tags(
         output = input.with_stem(input.stem + "_pruned")
 
     if not dry_run and not overwrite and output.exists():
-        _error(f"{output} already exists, pass --overwrite to replace it")
+        error(f"{output} already exists, pass --overwrite to replace it")
 
     patterns = keep if keep is not None else drop
     pattern_mode = PatternMode.GLOB if glob else PatternMode.REGEX if regex else mode
     if pattern_mode is not None and patterns is None:
-        _error("The pattern mode only applies to --keep and --drop")
+        error("The pattern mode only applies to --keep and --drop")
 
     redaction_message: RedactionMessage | None = default_redaction_message if message == "auto" else message
 
@@ -145,7 +132,7 @@ def prune_tags(
             tag_filter = Config.get().lora_prune_tags_filter
         result = prune_tags_in_file(input, output, tag_filter, message=redaction_message, dry_run=dry_run)
     except (ValueError, re.PatternError) as e:
-        _error(str(e))
+        error(str(e))
 
     if quiet < 2:
         _print_leftovers(result)
@@ -153,11 +140,11 @@ def prune_tags(
     if quiet < 1:
         _print_report(result)
         if dry_run:
-            _console.print("[yellow]Dry run, nothing written[/]")
+            console.print("[yellow]Dry run, nothing written[/]")
         else:
-            _console.print(f"Written to {escape(str(output))}")
+            console.print(f"Written to {escape(str(output))}")
 
 
 __all__ = [
-    "app",
+    "prune_tags",
 ]

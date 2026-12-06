@@ -130,6 +130,23 @@ class Config:
 
         self._fail()
 
+    @property
+    def huggingface_token(self) -> str | None:
+        """
+        The Hugging Face access token, used e.g. by `sdt lora publish-hf` (needs write access). `None` means the
+        token huggingface_hub finds on its own (the `HF_TOKEN` environment variable, or `hf auth login`).
+        """
+
+        return None
+
+    @property
+    def huggingface_lora_repo(self) -> str:
+        """
+        The Hugging Face repository `sdt lora publish-hf` uploads to when none is given, e.g. `"username/loras"`.
+        """
+
+        self._fail()
+
     # TODO: Support loading the database from Hugging Face (by default), and upload ours there (built from an assortment of available datasets)
     @property
     def danbooru_tag_database(self) -> DanbooruTagDatabase:
