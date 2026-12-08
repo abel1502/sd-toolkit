@@ -19,15 +19,18 @@ from sd_toolkit.widgets.base import Buffers, Messages, command, use_cattrs
 from sd_toolkit.widgets.viewer import ImageViewerWidget, InfoFunc, MarkStyle, image_key
 
 
-type SortMode = typing.Literal["uncertain", "changes", "random", "certain"]
+type SortMode = typing.Literal["uncertain", "changes", "random", "certain", "probability"]
 """
-How the unlabeled images are sorted (after the labeled ones):
+How the unlabeled images are sorted (after the labeled ones, except for `"probability"`):
 - `"uncertain"`: the most uncertain predictions first, i.e. the images whose labels teach the most. A share of the
   images are picked at random instead (see the `explore` parameter of `TagCorrectionWidget`).
 - `"changes"`: the images whose tags the prediction would change first (the most confident first), then the rest
   like `"uncertain"`. For checking the changes before applying them.
 - `"random"`: in a random order.
 - `"certain"`: the most certain predictions first.
+- `"probability"`: all the images by the predicted probability (the highest first), with the known ones at the edges:
+  the ones with the tag first, then the unlabeled ones, then the ones without the tag (and the ambiguous ones, and
+  the images without features). So the uncertain predictions are in the middle, which is where labeling starts.
 """
 
 type LabelName = typing.Literal["present", "absent", "ambiguous"]
@@ -148,9 +151,9 @@ class ImageScores:
 @define
 class SetLabelMessage:
     label: LabelName | None
-    indices: list[int] | None = None
+    idx: int | None = None
     """
-    The images to label (e.g. the ones selected in the grid view). Defaults to the current one.
+    The image to label (e.g. from the grid view). Defaults to the current one.
     """
 
 
@@ -186,10 +189,12 @@ _MARK_STYLES: typing.Final[list[MarkStyle | None]] = [
     MarkStyle("Ambiguous", "#d97706"),
     MarkStyle("Confirmed in the tags", "#0d9488", dashed=True),
     MarkStyle("Predicted present", "#16a34a", dashed=True),
-    MarkStyle("Would be added", "#2563eb", dashed=True),
-    MarkStyle("Would be removed", "#ea580c", dashed=True),
+    MarkStyle("Predicted absent", "#dc2626", dashed=True),
     MarkStyle("Inferred from the image it was made from", "#7c3aed", dashed=True),
 ]
+"""
+Note: The frontend relies on the indices (see `TagCorrectionWidget._refit`).
+"""
 
 
 class TagCorrectionWidget(ImageViewerWidget):
@@ -222,7 +227,8 @@ class TagCorrectionWidget(ImageViewerWidget):
     stats: TagCorrectionReport | None = traitlets.Any(None, allow_none=True).tag(sync=True, **use_cattrs(TagCorrectionReport | None))
     queue_start: int = traitlets.Int(0).tag(sync=True)
     """
-    The index of the first unlabeled image (as of the last sorting).
+    The index of the image labeling starts from (as of the last sorting): the first unlabeled one, or for the
+    `"probability"` order, the most uncertain one.
     """
     pending: int = traitlets.Int(0).tag(sync=True)
     """
@@ -258,7 +264,7 @@ class TagCorrectionWidget(ImageViewerWidget):
     _model: TagModel | None
     _marks: dict[pathlib.Path, int]
     _random_picks: set[pathlib.Path]
-    _first_unlabeled: int
+    _queue_start: int
     
     def __init__(
         self,
@@ -319,7 +325,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         self._model = None
         self._marks = {}
         self._random_picks = set()
-        self._first_unlabeled = 0
+        self._queue_start = 0
         
         super().__init__(
             dataset,
@@ -334,7 +340,7 @@ class TagCorrectionWidget(ImageViewerWidget):
             masks_enabled=self._mask_dataset is not None,
         )
         
-        self.go_to(self._first_unlabeled)
+        self.go_to(self._queue_start)
     
     @property
     def corrected_tags(self) -> list[CorrectedTag]:
@@ -397,13 +403,14 @@ class TagCorrectionWidget(ImageViewerWidget):
     
     def rerank(self) -> None:
         """
-        Sorts the images again (see `SortMode`) with the current predictions, and goes to the first unlabeled one.
+        Sorts the images again (see `SortMode`) with the current predictions, and goes to the first unlabeled one (or
+        the most uncertain one, see `queue_start`).
         """
         
         with self.hold_sync():
             self.pending = 0
             self.refresh()
-            self.go_to(self._first_unlabeled)
+            self.go_to(self._queue_start)
     
     def _resolve(self, tag: CorrectedTag | TagLike | None) -> CorrectedTag:
         if tag is None:
@@ -431,9 +438,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         self._model = self._fit(self.current_tag)
         model = self._model
         labels = self._saved.of(self.current_tag.key)
-        decided = model.decided()
         predicted = model.predicted
-        present = model.present
         known = model.known
         inferred = model.inferred
         has_features = model.has_features
@@ -444,15 +449,13 @@ class TagCorrectionWidget(ImageViewerWidget):
             if label is not None:
                 marks[image.path] = {True: 1, False: 2, None: 3}[label.present]
             elif inferred[row]:
-                marks[image.path] = 8
+                marks[image.path] = 7
             elif known[row]:
                 marks[image.path] = 4
-            elif not has_features[row] or not model.predicts or not predicted[row] and not present[row]:
+            elif not has_features[row] or not model.predicts:
                 marks[image.path] = 0
-            elif decided[row] == present[row]:
-                marks[image.path] = 5
             else:
-                marks[image.path] = 6 if decided[row] else 7
+                marks[image.path] = 5 if predicted[row] else 6
         self._marks = marks
     
     def _rank(self, images: list[TaggedImage]) -> list[TaggedImage]:
@@ -477,6 +480,9 @@ class TagCorrectionWidget(ImageViewerWidget):
         jitter = rng.random(len(images)) * 1e-6
         self._random_picks = set()
         
+        if self._sort == "probability":
+            return self._rank_by_probability(images, rows, uncertainty, jitter)
+        
         match self._sort:
             case "uncertain":
                 order = pool[np.argsort(-(uncertainty[pool] + jitter[pool]), kind="stable")]
@@ -494,8 +500,41 @@ class TagCorrectionWidget(ImageViewerWidget):
             case _:
                 raise ValueError(f"Unknown sort mode {self._sort!r}")
         
-        self._first_unlabeled = len(labeled)
+        self._queue_start = len(labeled)
         return [*labeled, *(images[idx] for idx in order), *rest]
+    
+    def _rank_by_probability(
+        self,
+        images: list[TaggedImage],
+        rows: np.ndarray,
+        uncertainty: np.ndarray,
+        jitter: np.ndarray,
+    ) -> list[TaggedImage]:
+        """
+        See `SortMode`. The labeled images are sorted by the probability too, so that the ones the predictions disagree
+        with are next to the unlabeled ones.
+        """
+        
+        assert self._model is not None
+        model = self._model
+        known = model.known[rows]
+        decided = model.decided()[rows]
+        has_features = model.has_features[rows]
+        # Note: Including the inferred labels
+        ambiguous = np.array([(label := model.label(image)) is not None and label.present is None for image in images], dtype=bool)
+        
+        # 0: with the tag, 1: unlabeled, 2: without the tag, 3: ambiguous, 4: unlabeled without features
+        group = np.select([known & ambiguous, known & decided, known, has_features], [3, 0, 2, 1], default=4)
+        probabilities = np.nan_to_num(model.probabilities[rows], nan=0.5)
+        # Note: `lexsort` sorts by the last key first
+        order = np.lexsort((jitter, -probabilities, group))
+        
+        unlabeled = order[group[order] == 1]
+        if len(unlabeled):
+            self._queue_start = int(np.flatnonzero(order == unlabeled[np.argmax(uncertainty[unlabeled])])[0])
+        else:
+            self._queue_start = int((group == 0).sum())
+        return [images[idx] for idx in order]
     
     def _interleave_random(self, order: np.ndarray, rng: np.random.Generator, images: list[TaggedImage]) -> np.ndarray:
         """
@@ -520,18 +559,15 @@ class TagCorrectionWidget(ImageViewerWidget):
     
     # Labels
     
-    def _set_labels(self, images: list[TaggedImage], label: LabelName | None) -> bool:
+    def _set_label(self, image: TaggedImage, label: LabelName | None) -> bool:
         key = self.current_tag.key
-        labels = self._saved.of(key)
-        changed = False
-        for image in images:
-            if label is None:
-                new = None
-            else:
-                old = labels.get(image.path)
-                random = old.random if old is not None else image.path in self._random_picks
-                new = TagLabel({"present": True, "absent": False, "ambiguous": None}[label], random=random)
-            changed |= self._saved.set(key, image.path, new)
+        if label is None:
+            new = None
+        else:
+            old = self._saved.of(key).get(image.path)
+            random = old.random if old is not None else image.path in self._random_picks
+            new = TagLabel({"present": True, "absent": False, "ambiguous": None}[label], random=random)
+        changed = self._saved.set(key, image.path, new)
         
         if changed:
             self._save()
@@ -597,20 +633,19 @@ class TagCorrectionWidget(ImageViewerWidget):
     def _do_set_label(self, msg: SetLabelMessage) -> None:
         logger.debug(f"Set label {msg}")
         
-        current = msg.indices is None
-        if current:
+        current = msg.idx is None
+        if msg.idx is None:
             image = self.current_image
-            if image is None:
-                return
-            images = [image]
         else:
-            images = [self.dataset[idx] for idx in msg.indices or () if 0 <= idx < len(self.dataset)]
+            image = self.dataset[msg.idx] if 0 <= msg.idx < len(self.dataset) else None
+        if image is None:
+            return
         
-        changed = self._set_labels(images, msg.label)
+        changed = self._set_label(image, msg.label)
         
         with self.hold_sync():
             if changed:
-                self.pending += len(images)
+                self.pending += 1
                 self.refresh_marks()
                 self._update_stats()
                 self._refresh_scores()
@@ -714,7 +749,7 @@ class TagCorrectionWidget(ImageViewerWidget):
         mask = self.mask_of(image) if image is not None else None
         self.mask_path = str(mask.path) if mask is not None and mask.path is not None else ""
         self.mask_key = image_key(mask.path) if mask is not None and mask.path is not None else ""
-        self.queue_start = self._first_unlabeled
+        self.queue_start = self._queue_start
         self._update_stats()
         self._refresh_scores()
     

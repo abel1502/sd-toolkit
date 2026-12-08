@@ -13,7 +13,6 @@
   import IconSave from "@lucide/svelte/icons/save";
   import IconCircleSlash from "@lucide/svelte/icons/circle-slash";
   import { onDestroy, untrack } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
   import type { WidgetProps } from "./anywidget.svelte";
   import { useTrait, sendMessage, invoke } from "./anywidget.svelte";
   import { ImageLoader } from "./imageLoader";
@@ -27,7 +26,7 @@
   import MaskCanvas, { type BrushMode } from "./MaskCanvas.svelte";
 
   type Label = "present" | "absent" | "ambiguous";
-  type SortMode = "uncertain" | "changes" | "random" | "certain";
+  type SortMode = "uncertain" | "changes" | "random" | "certain" | "probability";
 
   interface TagChoice {
     key: string;
@@ -106,8 +105,8 @@
   const masksEnabled = useTrait(model, "masks_enabled");
   const maskPath = useTrait(model, "mask_path");
   const maskKey = useTrait(model, "mask_key");
+  const marks = useTrait(model, "image_marks");
 
-  const selection = new SvelteSet<number>();
   let gridCursor = $state(-1);
 
   let currentTag = $derived(tagChoices.value[tagIdx.value]);
@@ -195,19 +194,33 @@
     brushSize = Math.round(Math.max(2, Math.min(400, brushSize * factor)));
   }
 
-  /** @param indices The images to label (the current one by default). */
-  async function setLabel(label: Label | null, indices: number[] | null = null) {
+  /** @param idx The image to label (the current one by default). */
+  async function setLabel(label: Label | null, idx: number | null = null) {
     // Note: The label may move on to the next image, so the mask is saved first
-    if (indices === null) await saveIfDirty();
-    sendMessage(model, "set_label", { label, indices });
+    if (idx === null) await saveIfDirty();
+    sendMessage(model, "set_label", { label, idx });
   }
 
-  /** Labels the selected images in the grid view, or the highlighted one if there's no selection. */
+  /** Labels the highlighted image in the grid view. */
   function setGridLabel(label: Label | null) {
-    const indices = selection.size ? [...selection].sort((a, b) => a - b) : gridCursor >= 0 ? [gridCursor] : [];
-    if (!indices.length) return;
-    setLabel(label, indices);
-    selection.clear();
+    if (gridCursor < 0) return;
+    setLabel(label, gridCursor);
+  }
+
+  // Marks: 1 is present, 4 is confirmed in the tags and 5 is predicted present (see `_MARK_STYLES` in Python)
+  const PRESENT_MARKS = [1, 4, 5];
+
+  /** Shift+click toggles whether the image has the tag (as it's shown), Alt+click clears its label. */
+  function gridAction(idx: number, event: MouseEvent): boolean {
+    if (event.altKey) {
+      setLabel(null, idx);
+      return true;
+    }
+    if (event.shiftKey) {
+      setLabel(PRESENT_MARKS.includes(marks.value[idx] ?? 0) ? "absent" : "present", idx);
+      return true;
+    }
+    return false;
   }
 
   async function setTag(idx: number) {
@@ -231,6 +244,11 @@
     { mode: "changes", label: "Changes", title: "The images whose tags would change first (the most confident first)" },
     { mode: "random", label: "Random", title: "In a random order" },
     { mode: "certain", label: "Certain", title: "The most certain predictions first" },
+    {
+      mode: "probability", label: "Probability",
+      title: "All the images by the predicted probability, with the labeled ones at the start (present) and the end (absent), " +
+        "so that the uncertain ones are in the middle (where labeling starts)",
+    },
   ];
 
   const LABELS: { label: Label; text: string; key: string; icon: any; on: string; off: string }[] = [
@@ -313,10 +331,12 @@
   {help}
   beforeNavigate={saveIfDirty}
   imageContent={maskMode ? maskContent : undefined}
-  gridSelection={selection}
   bind:gridCursor
+  {gridAction}
   gridHelp={[
-    { keys: [["S"], ["D"], ["U"], ["A"]], text: "label the selected images (or the highlighted one)" },
+    { keys: [["Shift", "Click"]], text: "present/absent" },
+    { keys: [["Alt", "Click"]], text: "clear the label" },
+    { keys: [["S"], ["D"], ["U"], ["A"]], text: "label the highlighted image" },
   ]}
   {globalShortcuts}
   globalHelp={[
