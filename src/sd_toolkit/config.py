@@ -92,6 +92,11 @@ class Config:
     
     @property
     def training_config_presets_path(self) -> pathlib.Path | None:
+        """
+        The presets of `TrainingConfig.from_preset`, in a subdirectory per trainer (e.g.
+        `lora_easy_training_scripts/anima_lora_1.toml`, `ai_toolkit/anima_lora_1.yaml`).
+        """
+
         return self.CONFIG_DIR / "presets"
     
     def make_sample_prompt(self, model: TrainedModel, lora_type: LoraType, trigger: str) -> Prompt:
