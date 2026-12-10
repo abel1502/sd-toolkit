@@ -21,7 +21,7 @@ from sd_toolkit.dataset import Dataset
 from sd_toolkit.metadata import Metadata, MetadataField, MetadataUpdate
 from sd_toolkit.naming_strategy import NamingStrategy, DefaultNaming, FlatNaming, SequentialNaming
 from sd_toolkit.misc import ipython_show_multiline_strings, open_file
-from sd_toolkit.gallery_dl import BaseGalleryDLPost, BaraagPost, DanbooruPost, GelbooruPost, KemonoPost, MastodonPost, PawchivePost, PixivPost, UnknownPost
+from sd_toolkit.gallery_dl import BaseGalleryDLPost, BaraagPost, DanbooruPost, GelbooruPost, GelbooruV01Post, KemonoPost, MastodonPost, PawchivePost, PixivPost, UnknownPost
 from sd_toolkit.config import Config
 from sd_toolkit.thumbnail_cache import ThumbnailCache
 from sd_toolkit.timm_model import TimmModel
@@ -194,6 +194,7 @@ __all__ = [
     "BaraagPost",
     "DanbooruPost",
     "GelbooruPost",
+    "GelbooruV01Post",
     "KemonoPost",
     "MastodonPost",
     "PawchivePost",
