@@ -26,11 +26,9 @@
   - Generalize under one abstraction, perhaps?
   - Support multiple datasets in both cases
   - Can run jobs programmatically
-  - Maybe also implement an extension to ai-toolkit?
-    - Protected tags, instead of a single trigger
-    - Tag dropout
-    - Models in non-diffusers format?
-    - Support for hierarchical tags (shuffling and dropout correctly handling children, for example)
+  - AI-toolkit extension now exists
+    - Accepts a manifest instead of a dataset directory -- write one out
+      - Btw, the manifest has a global tag categories table, make sure to warn when building it if we find a collision (the same tag having different categories in two places)
   - Also expose configs publicly
 - Add an API wrapper for sd-webui-forge-neo
   - Here or in idofront. In fact, maybe merge idofront into here?
