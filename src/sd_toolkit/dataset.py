@@ -421,11 +421,14 @@ class Dataset(typing.Sequence[TaggedImage]):
         size = (int(size[0]), int(size[1]))
         
         def _write(path: pathlib.Path) -> None:
-            with media.open_image(parent.path) as opened:
-                if getattr(opened, "n_frames", 1) > 1:
-                    raise ValueError(f"Cannot resize the animated image {parent.path} (extract a frame first, see `extract_frame`)")
-                # Note: the default quality of the lossy formats is too low for training data
-                opened.resize(size, resample).save(path, quality=95)
+            try:
+                with media.open_image(parent.path) as opened:
+                    if getattr(opened, "n_frames", 1) > 1:
+                        raise ValueError(f"Cannot resize the animated image {parent.path} (extract a frame first, see `extract_frame`)")
+                    # Note: the default quality of the lossy formats is too low for training data
+                    opened.resize(size, resample).save(path, quality=95)
+            except Exception as e:
+                raise RuntimeError(f"Failed to resize {parent.path}") from e
         
         return self.add_new_image(
             parent,
