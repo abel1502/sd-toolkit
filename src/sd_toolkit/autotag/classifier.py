@@ -454,7 +454,7 @@ _DEFAULT_CATEGORIES: typing.Final[frozenset[LabelCategory]] = frozenset({"genera
 
 @define(kw_only=True)
 class ClassifierAutotaggerConfig(AutotaggerConfig):
-    model: str | TaggerModel = "wd_v3"
+    model: str | TaggerModel = "pixai_danbooru_v1_wd_v3"
     """
     One of `ClassifierAutotagger.MODELS`, or a model of its own (e.g. `TimmTagger.wd("<repo>")`).
     """
