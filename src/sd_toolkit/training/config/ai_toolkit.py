@@ -3,15 +3,17 @@ import pathlib
 import copy
 import functools
 import operator
+import collections
 import json
 import re
+import fnmatch
 
 import attrs
 from attrs import define, field
 from loguru import logger
 import yaml
 
-from sd_toolkit.tags import Tag, Tags, tag_category
+from sd_toolkit.tags import TagLike, Tag, TagCategory, TagsLike, Tags, tag_category
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.masks import Mask
 from sd_toolkit.config import Config
@@ -176,6 +178,232 @@ def _sample_item(prompt: Prompt) -> dict[str, typing.Any]:
     return {key: value for key, value in item.items() if value is not None}
 
 
+def _norm(name: str) -> str:
+    # The extension treats underscores and spaces as equivalent everywhere
+    return name.replace("_", " ")
+
+
+@define(frozen=True)
+class AITKTagPattern:
+    """
+    A special tag pattern of the sd-toolkit-compat extension, matching tags by their name or their category. The
+    literal patterns are just tags (see `TagPatternLike`).
+    """
+
+    kind: typing.Literal["re", "glob", "category"]
+    value: str
+
+    @classmethod
+    def regex(cls, pattern: str) -> AITKTagPattern:
+        """
+        The tags whose name the regex fully matches.
+        """
+
+        re.compile(pattern)  # Validation
+        return cls("re", pattern)
+
+    @classmethod
+    def glob(cls, pattern: str) -> AITKTagPattern:
+        return cls("glob", pattern)
+
+    @classmethod
+    def category(cls, category: TagCategory) -> AITKTagPattern:
+        """
+        The tags of this category (see `tag_category`, and the `categories` of `write_manifest`).
+        """
+
+        return cls("category", category)
+
+    def matches(self, tag: Tag) -> bool:
+        match self.kind:
+            case "re":
+                return bool(re.fullmatch(self.value, tag.tag) or re.fullmatch(self.value, _norm(tag.tag)))
+            case "glob":
+                return fnmatch.fnmatchcase(_norm(tag.tag), _norm(self.value))
+            case "category":
+                return tag_category.of(tag) == self.value
+            case _:
+                typing.assert_never(self.kind)
+
+    def to_config(self) -> dict[str, str]:
+        return {self.kind: self.value}
+
+
+type AITKTagPatternLike = AITKTagPattern | TagLike
+"""
+A special pattern, or a literal tag: a flat tag matches the tags of this name anywhere in the hierarchy, and a nested
+one the tag with exactly this path. Strings follow the extension's rule: a tag name, unless it contains `::` or
+starts with a quote, in which case it's in the captions' syntax (`"a::b"` is a path, `'"a::b"'` a tag name).
+"""
+
+
+def _cast_pattern(pattern: AITKTagPatternLike) -> AITKTagPattern | Tag:
+    if isinstance(pattern, str):
+        stripped = pattern.strip()
+        if "::" in stripped or stripped.startswith('"'):
+            tags = list(Tags.parse_hierarchical(stripped))
+            if len(tags) != 1:
+                raise ValueError(f"Expected a single tag or a tag path, got {pattern!r}")
+            return tags[0]
+        return Tag(stripped)
+    if isinstance(pattern, AITKTagPattern):
+        return pattern
+    return Tag.cast(pattern)
+
+
+def _cast_patterns(patterns: AITKTagPatternLike | typing.Iterable[AITKTagPatternLike]) -> list[AITKTagPattern | Tag]:
+    # Note: A tuple is a tag path, not a collection of patterns
+    if isinstance(patterns, (AITKTagPattern, Tag, str, tuple)):
+        patterns = [patterns]
+    return [_cast_pattern(pattern) for pattern in patterns]
+
+
+def _pattern_matches(pattern: AITKTagPattern | Tag, tag: Tag) -> bool:
+    if isinstance(pattern, AITKTagPattern):
+        return pattern.matches(tag)
+    if pattern.is_flat():
+        return _norm(tag.tag) == _norm(pattern.tag)
+    return tuple(map(_norm, tag.path)) == tuple(map(_norm, pattern.path))
+
+
+def _pattern_config(pattern: AITKTagPattern | Tag) -> str | dict[str, str]:
+    return pattern.to_config() if isinstance(pattern, AITKTagPattern) else _tag_pattern(pattern)
+
+
+def _tags_config(tags: Tags) -> str:
+    # Note: The extension reads these with its `Tags.parse`, which only picks the hierarchical syntax (the one that
+    # quotes) if there are braces or `::`, and the plain one has no quoting
+    if all(tag.is_flat() for tag in tags):
+        return tags.to_plain(trailing_comma=False)
+    return tags.to_hierarchical_str(trailing_comma=False)
+
+
+@define()
+class AITKTrigger:
+    """
+    A trigger of a `Concept`, with its own `preserve_as`.
+    """
+
+    match: AITKTagPattern | Tag = field(converter=_cast_pattern)
+    preserve_as: Tags | None = field(default=None, converter=attrs.converters.optional(Tags.cast))
+    """
+    Overrides the concept's `Concept.preserve_as` for this trigger.
+    """
+
+    def to_config(self) -> str | dict[str, typing.Any]:
+        if self.preserve_as is None:
+            return _pattern_config(self.match)
+        return {"match": _pattern_config(self.match), "preserve_as": _tags_config(self.preserve_as)}
+
+
+def _cast_triggers(triggers: AITKTrigger | AITKTagPatternLike | typing.Iterable[AITKTrigger | AITKTagPatternLike]) -> list[AITKTrigger]:
+    if isinstance(triggers, (AITKTrigger, AITKTagPattern, Tag, str, tuple)):
+        triggers = [triggers]
+    return [trigger if isinstance(trigger, AITKTrigger) else AITKTrigger(trigger) for trigger in triggers]
+
+
+@define()
+class AITKConcept:
+    """
+    Something the LoRA teaches (a character, an outfit, a style...), for the sd-toolkit-compat extension: one or more
+    triggers (tags or patterns), and the tags describing it (traits). See the extension's README for the details,
+    notably on Differential Output Preservation (`AIToolkitConfig.diff_output_preservation`), which is what concepts
+    are mostly for.
+
+    E.g. `Concept("miku", "hatsune miku", traits=["aqua hair", "twintails"])`,
+    `Concept("style", TagPattern.category("artist"))`.
+    """
+
+    name: str
+    triggers: list[AITKTrigger] = field(converter=_cast_triggers)
+    """
+    The concept is present in a caption if any of them is. A single trigger or pattern can be passed as is.
+    """
+    traits: list[AITKTagPattern | Tag] = field(factory=list, converter=_cast_patterns)
+    """
+    Matched by name anywhere in the caption (as subtags of the triggers or not). See `infer_traits`.
+    """
+    preserve_as: Tags = field(factory=Tags, converter=Tags.cast)
+    """
+    What the triggers become in the preservation caption. Empty drops them (their subtags move up a level).
+    """
+    protect_triggers: bool = True
+    protect_traits: bool = False
+    """
+    Protect the traits in the captions where the concept is present.
+    """
+    trait_dropout: float | None = None
+    """
+    The dropout rate of the traits in the captions where the concept is present (overriding the general rules).
+    """
+    preserve_traits: bool = True
+    """
+    Keep the traits in the preservation caption, rather than dropping them along with the triggers.
+    """
+
+    def __attrs_post_init__(self) -> None:
+        if not self.triggers:
+            raise ValueError(f"Concept {self.name!r} has no triggers")
+        if self.protect_traits and self.trait_dropout is not None:
+            raise ValueError(f"Concept {self.name!r}: protect_traits and trait_dropout are mutually exclusive")
+
+    def is_trigger(self, tag: Tag) -> bool:
+        return any(_pattern_matches(trigger.match, tag) for trigger in self.triggers)
+
+    def is_trait(self, tag: Tag) -> bool:
+        return any(_pattern_matches(trait, tag) for trait in self.traits)
+
+    def present_in(self, tags: Tags) -> bool:
+        return any(self.is_trigger(tag) for tag in tags)
+
+    def infer_traits(self, dataset: typing.Iterable[TaggedImage], *, min_share: float = 0.25) -> list[Tag]:
+        """
+        Suggests traits: the subtags of the triggers (in the hierarchical captions) that are in at least `min_share`
+        of the images where the concept is present, most frequent first. Other than the triggers and the current
+        traits. E.g. `concept.traits += concept.infer_traits(dataset)`.
+        """
+
+        counts = collections.Counter[str]()
+        names: dict[str, str] = {}
+        present = 0
+        for image in dataset:
+            triggers = [tag for tag in image.tags if self.is_trigger(tag)]
+            if not triggers:
+                continue
+            present += 1
+
+            image_traits: set[str] = set()
+            for tag in image.tags:
+                if self.is_trigger(tag) or self.is_trait(tag):
+                    continue
+                if any(tag.is_child_of(trigger) and tag.path != trigger.path for trigger in triggers):
+                    image_traits.add(key := _norm(tag.tag))
+                    names.setdefault(key, tag.tag)
+            counts.update(image_traits)
+
+        return [Tag(names[key]) for key, count in counts.most_common() if count >= min_share * present]
+
+    def to_config(self) -> dict[str, typing.Any]:
+        result: dict[str, typing.Any] = dict(
+            name=self.name,
+            triggers=[trigger.to_config() for trigger in self.triggers],
+        )
+        # The defaults are left out, for readability
+        if self.traits:
+            result["traits"] = [_pattern_config(trait) for trait in self.traits]
+        if self.preserve_as:
+            result["preserve_as"] = _tags_config(self.preserve_as)
+        if not self.protect_triggers:
+            result["protect_triggers"] = False
+        if self.protect_traits:
+            result["protect_traits"] = True
+        if self.trait_dropout is not None:
+            result["trait_dropout"] = self.trait_dropout
+        if not self.preserve_traits:
+            result["preserve_traits"] = False
+        return result
+
+
 @define()
 class AIToolkitConfig(TrainingConfig):
     """
@@ -189,6 +417,8 @@ class AIToolkitConfig(TrainingConfig):
 
     Masks of the dataset can be used as loss masks (see `mask_tags`): the masked (white) areas get the full loss, the
     rest `mask_min_value` of it (or the other way around, with `invert_mask`).
+
+    What the LoRA teaches can be described with `concepts` (generalizing the single trigger), e.g. for DOP.
     """
 
     PRESET_SUBDIR: typing.ClassVar[str] = "ai_toolkit"
@@ -206,6 +436,10 @@ class AIToolkitConfig(TrainingConfig):
     mask_select: typing.Callable[[Mask], bool] | None = field(default=None, kw_only=True)
     """
     Picks the loss masks instead of `mask_tags`.
+    """
+    concepts: list[AITKConcept] = field(factory=list, kw_only=True)
+    """
+    Written to the process-level `sdt.concepts` (unless empty, which leaves the preset's).
     """
 
     @classmethod
@@ -241,6 +475,8 @@ class AIToolkitConfig(TrainingConfig):
         """
 
         result = copy.deepcopy(self.raw)
+        if self.concepts:
+            result["config.process[0].sdt.concepts"] = self._concepts_config()
         result["config.process[0].datasets[0].sdt.protected_tags"] = [_tag_pattern(tag) for tag in self.protected_tags]
         result["config.process[0].sample.samples"] = [_sample_item(prompt) for prompt in self.sample_prompts]
         return _to_plain(result)
@@ -278,6 +514,17 @@ class AIToolkitConfig(TrainingConfig):
         union = functools.reduce(operator.add, masks)
         return store.path_of(store.put(union.image))
 
+    def _concepts_config(self) -> list[dict[str, typing.Any]]:
+        names = [concept.name for concept in self.concepts]
+        if len(set(names)) != len(names):
+            raise ValueError(f"Duplicate concept names: {names}")
+
+        for concept in self.concepts:
+            if not any(concept.present_in(image.tags) for image in self.dataset):
+                logger.warning(f"The triggers of concept {concept.name!r} aren't in any of the captions")
+
+        return [concept.to_config() for concept in self.concepts]
+
     def write_files(self, *, dataset: bool = True, config: bool = True) -> None:
         if dataset:
             write_manifest(
@@ -307,6 +554,13 @@ class AIToolkitConfig(TrainingConfig):
     @config_accessor("config.process[0].train.lr")
     def lr(self) -> float:
         ...
+
+    @config_accessor("config.process[0].train.diff_output_preservation")
+    def diff_output_preservation(self) -> bool:
+        """
+        Differential Output Preservation: also trains the LoRA to leave the captions without the triggers alone
+        (with the triggers replaced as described by the `concepts`).
+        """
 
     @config_accessor("config.process[0].network.linear")
     def dim(self) -> int:
@@ -374,5 +628,9 @@ __all__ = [
     "MANIFEST_FORMAT",
     "MANIFEST_VERSION",
     "write_manifest",
+    "AITKTagPattern",
+    "AITKTagPatternLike",
+    "AITKTrigger",
+    "AITKConcept",
     "AIToolkitConfig",
 ]

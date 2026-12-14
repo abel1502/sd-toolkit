@@ -7,6 +7,10 @@ from sd_toolkit.training.config import (
     TrainingConfig,
     LoraEasyTrainingConfig,
     write_manifest,
+    AITKTagPattern,
+    TagPatternLike,
+    AITKTrigger,
+    AITKConcept,
     AIToolkitConfig,
 )
 
@@ -23,5 +27,9 @@ __all__ = [
     "TrainingConfig",
     "LoraEasyTrainingConfig",
     "write_manifest",
+    "AITKTagPattern",
+    "TagPatternLike",
+    "AITKTrigger",
+    "AITKConcept",
     "AIToolkitConfig",
 ]
