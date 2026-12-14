@@ -364,7 +364,8 @@ class AIToolkitConfig(TrainingConfig):
     def manifest_path(self) -> str:
         ...
 
-    @config_accessor("config.process[0].training_folder")
+    # Note: used to be `training_folder`, but that's handled weirdly
+    @config_accessor("config.process[0].save_path")
     def output_dir(self) -> str:
         ...
 
