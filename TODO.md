@@ -45,4 +45,6 @@
 - Mutually exclusive group in TagReviewWidget?
 - Tag editing in any widget?
   - Convenient, but breaks the paradigm
-- Make the grid view more useful
+- Automatic masks, similar to TagCorrectionWidget, based on a smart vision model
+  - Maybe not examples but just a text prompt would be fine
+- More convenient mask manipulation (for example, create inverse of all masks with a certain tag. Or even just find masks by a tag)
