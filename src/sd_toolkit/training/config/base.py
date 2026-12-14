@@ -81,6 +81,7 @@ class TrainingConfig(abc.ABC):
         extra_protected: TagsLike = "",
         sample_prompts: list[Prompt] | None = None,
         desired_steps: int = 2000,
+        **kwargs: typing.Any,
     ) -> typing.Self:
         """
         :param preset_name: The name of a config file in `Config.training_config_presets_path / PRESET_SUBDIR`
@@ -91,6 +92,7 @@ class TrainingConfig(abc.ABC):
             the same function first, e.g.
             `[Config.get().make_sample_prompt(model, lora_type, trigger).apply(lambda p: p.pos.add("extra", "outdoors"))]`.
         :param desired_steps: See `set_steps`.
+        :param kwargs: The subclass's own fields (e.g. `AIToolkitConfig.mask_tags`).
         """
 
         check_model(model)
@@ -115,6 +117,7 @@ class TrainingConfig(abc.ABC):
             raw=cls._read_config_file(preset_file),
             protected_tags=Tags.cast(trigger).add(extra_protected),
             sample_prompts=sample_prompts,
+            **kwargs,
         )
 
         result._apply_model(model, cfg)

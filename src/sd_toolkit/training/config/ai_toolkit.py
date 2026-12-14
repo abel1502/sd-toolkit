@@ -1,15 +1,19 @@
 import typing
 import pathlib
 import copy
+import functools
+import operator
 import json
 import re
 
+import attrs
 from attrs import define, field
 from loguru import logger
 import yaml
 
 from sd_toolkit.tags import Tag, Tags, tag_category
 from sd_toolkit.image import TaggedImage
+from sd_toolkit.masks import Mask
 from sd_toolkit.config import Config
 from sd_toolkit.training.prompt import Prompt
 from sd_toolkit.training.config.base import TrainedModel, config_accessor, TrainingConfig
@@ -26,6 +30,7 @@ def write_manifest(
     dest: pathlib.Path | str,
     *,
     weight: typing.Callable[[TaggedImage], float] | None = None,
+    mask: typing.Callable[[TaggedImage], pathlib.Path | str | None] | None = None,
     with_categories: bool = True,
     relative: bool = True,
     overwrite: bool = False,
@@ -36,15 +41,25 @@ def write_manifest(
     format.
 
     :param weight: Computes the sampling weight of an image (within its group, see the extension's `balance` option).
+    :param mask: Gives the path of an image's loss mask (white areas get the full loss, black ones the dataset's
+        `mask_min_value` of it), or `None` for no mask (the full loss everywhere). See `AIToolkitConfig.mask_file`.
     :param with_categories: Whether to include the tags' categories (`tag_category`), for the `{category: ...}`
         patterns. They're stored by the tag name, so if a name has different categories in different places, the
         first one is used (with a warning).
-    :param relative: Whether to write the image paths relative to the manifest, where possible.
+    :param relative: Whether to write the image and mask paths relative to the manifest, where possible.
     """
 
     dest = pathlib.Path(dest).resolve()
     if dest.exists() and not overwrite:
         raise FileExistsError(f"{dest} already exists and overwrite is not specified")
+
+    def path_str(path: pathlib.Path) -> str:
+        if relative:
+            try:
+                return path.relative_to(dest.parent, walk_up=True).as_posix()
+            except ValueError:
+                pass  # On another drive
+        return path.as_posix()
 
     categories: dict[str, str] = {}
     conflicts: dict[str, set[str]] = {}
@@ -61,16 +76,19 @@ def write_manifest(
                 if previous != category:
                     conflicts.setdefault(tag.tag, {previous}).add(category)
 
-        key = path.as_posix()
-        if relative:
-            try:
-                key = path.relative_to(dest.parent, walk_up=True).as_posix()
-            except ValueError:
-                pass  # On another drive
+        key = path_str(path)
 
         spec: typing.Any = image.tags.to_hierarchical_str(trailing_comma=False)
+        extra: dict[str, typing.Any] = {}
         if weight is not None:
-            spec = {"tags": spec, "weight": float(weight(image))}
+            extra["weight"] = float(weight(image))
+        if mask is not None and (mask_path := mask(image)) is not None:
+            mask_path = pathlib.Path(mask_path).resolve()
+            if not mask_path.is_file():
+                raise FileNotFoundError(f"The mask of {path} doesn't exist: {mask_path}")
+            extra["mask"] = path_str(mask_path)
+        if extra:
+            spec = {"tags": spec, **extra}
 
         if key in images:
             raise ValueError(f"Duplicate image path {key}")
@@ -168,6 +186,9 @@ class AIToolkitConfig(TrainingConfig):
 
     The presets are job files with a single `sdt_trainer` process with a single dataset. The paths and the name are
     filled in from code.
+
+    Masks of the dataset can be used as loss masks (see `mask_tags`): the masked (white) areas get the full loss, the
+    rest `mask_min_value` of it (or the other way around, with `invert_mask`).
     """
 
     PRESET_SUBDIR: typing.ClassVar[str] = "ai_toolkit"
@@ -176,6 +197,15 @@ class AIToolkitConfig(TrainingConfig):
     image_weight: typing.Callable[[TaggedImage], float] | None = field(default=None, kw_only=True)
     """
     The sampling weights of the images in the manifest (see `write_manifest`).
+    """
+    mask_tags: Tags | None = field(default=None, converter=attrs.converters.optional(Tags.cast), kw_only=True)
+    """
+    The loss masks: the masks of each image tagged exactly this (see `Dataset.masks_of`). An image with several of
+    them gets their union, an image with none is trained on fully. `None` means no masks.
+    """
+    mask_select: typing.Callable[[Mask], bool] | None = field(default=None, kw_only=True)
+    """
+    Picks the loss masks instead of `mask_tags`.
     """
 
     @classmethod
@@ -215,9 +245,48 @@ class AIToolkitConfig(TrainingConfig):
         result["config.process[0].sample.samples"] = [_sample_item(prompt) for prompt in self.sample_prompts]
         return _to_plain(result)
 
+    def _mask_selector(self) -> typing.Callable[[Mask], bool] | None:
+        if self.mask_select is not None:
+            if self.mask_tags is not None:
+                raise ValueError("Only one of `mask_tags` and `mask_select` can be specified")
+            return self.mask_select
+        if self.mask_tags is not None:
+            mask_tags = self.mask_tags
+            return lambda mask: mask.tags.same_paths(mask_tags)
+        return None
+
+    def mask_file(self, image: TaggedImage) -> pathlib.Path | None:
+        """
+        The file of the loss mask of an image (see `mask_tags`), or `None` if it has none. The union of several masks
+        is saved to the dataset's mask store.
+        """
+
+        select = self._mask_selector()
+        if select is None:
+            return None
+
+        masks = [mask for mask in self.dataset.masks_of(image) if select(mask)]
+        if not masks:
+            return None
+        if len(masks) == 1:
+            return masks[0].path
+
+        # Note: The masks of a dataset are always in its store, so there is one. The store is content-addressed, so
+        # rewriting the manifest doesn't duplicate the file
+        store = masks[0].store
+        assert store is not None
+        union = functools.reduce(operator.add, masks)
+        return store.path_of(store.put(union.image))
+
     def write_files(self, *, dataset: bool = True, config: bool = True) -> None:
         if dataset:
-            write_manifest(self.dataset, self.manifest_path, weight=self.image_weight, overwrite=True)
+            write_manifest(
+                self.dataset,
+                self.manifest_path,
+                weight=self.image_weight,
+                mask=self.mask_file if self._mask_selector() is not None else None,
+                overwrite=True,
+            )
         if config:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
             with self.config_path.open("w", encoding="utf-8", newline="\n") as f:
@@ -269,6 +338,18 @@ class AIToolkitConfig(TrainingConfig):
     def caption_dropout(self) -> float:
         """
         The chance of dropping the whole caption.
+        """
+
+    @config_accessor("config.process[0].datasets[0].mask_min_value")
+    def mask_min_value(self) -> float:
+        """
+        The fraction of the loss the unmasked (black) areas of the loss masks get, between 0 and 1.
+        """
+
+    @config_accessor("config.process[0].datasets[0].invert_mask")
+    def invert_mask(self) -> bool:
+        """
+        Swaps the roles of the masked and the unmasked areas of the loss masks.
         """
 
     @config_accessor("config.process[0].datasets[0].sdt.tag_dropout")
