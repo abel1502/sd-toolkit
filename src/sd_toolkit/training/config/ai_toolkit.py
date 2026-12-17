@@ -619,7 +619,7 @@ class AIToolkitConfig(TrainingConfig):
         ...
 
     # Note: used to be `training_folder`, but that's handled weirdly
-    @config_accessor("config.process[0].save_path")
+    @config_accessor("config.process[0].save_root")
     def output_dir(self) -> str:
         ...
 
