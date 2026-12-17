@@ -187,7 +187,7 @@ def _norm(name: str) -> str:
 class AITKTagPattern:
     """
     A special tag pattern of the sd-toolkit-compat extension, matching tags by their name or their category. The
-    literal patterns are just tags (see `TagPatternLike`).
+    literal patterns are just tags (see `AITKTagPatternLike`).
     """
 
     kind: typing.Literal["re", "glob", "category"]
