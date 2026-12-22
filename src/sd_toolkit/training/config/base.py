@@ -1,6 +1,7 @@
 import typing
 import pathlib
 import abc
+import copy
 import re
 
 from attrs import define, field
@@ -125,6 +126,19 @@ class TrainingConfig(abc.ABC):
         result.set_steps(desired_steps)
 
         return result
+
+    def clone(self, *, clone_dataset: bool = False) -> typing.Self:
+        """
+        Returns an independent copy of this config. The paths stay the same, so call `select_directory` on the copy
+        before writing it, unless it's meant to overwrite the original's files.
+
+        :param clone_dataset: Whether to clone the dataset too. If `False`, it's shared with the original (so changes
+            to it will reflect on both configs).
+        """
+
+        dataset = self.dataset.clone() if clone_dataset else self.dataset
+        # Note: The memo makes deepcopy use this dataset instead of copying it by itself
+        return copy.deepcopy(self, {id(self.dataset): dataset})
 
     @classmethod
     @abc.abstractmethod
