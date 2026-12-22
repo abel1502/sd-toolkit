@@ -1,11 +1,3 @@
-- Training supervision module (auto-add `.civitai.info` and `.json`, callback for making previews, copy to _my)
-
-- Training process integration
-  - Store and write out configs at least.
-  - Possibly also invoke training script, watch directory for new epochs and add
-    metadata automatically. Perhaps even auto-generate previews (or make an sd-webui script to do that easily)
-  - Post-process: add metadata (json and civitai.info), maybe previews, filter tags in lora metadata
-
 - Add character-to-series inference, either to the autotagger or as a Tags method?
 - Add LLM-powered autotagging (slow but reliable, likely with thinking and an agentic approach). Usage scenarios:
   - Taking into account unstructured information: post title and description (they apply to a whole bunch of images, not just one -- maybe feed the whole bunch at once)
@@ -40,7 +32,11 @@
     - `_process_civitai.py`, `_add_metadata.py`
       - Maybe not incorporate the raw scripts at first, but simply expose an alias?
     - "set up a directory for a lora" (templated `./scrape.ps1` + `.vscode` + `anima/[name].ipynb`)
-    - May need to be at least partially defined within user config
+      - Template stored in user-data.
+- Generate previews (semi-manually) through the sd-webui-forge-neo API from the same notebook.
+  - Needs a widget for viewing a grid of images at the very least.
+  - Also generate .json and .civitai.info metadata.
+  - Also copy selected versions to `loras/_my`
 - Video support in some way?
 - Mutually exclusive group in TagReviewWidget?
 - Tag editing in any widget?
