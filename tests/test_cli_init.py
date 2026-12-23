@@ -11,6 +11,7 @@ from sd_toolkit.cli.init import init
 
 SEARCH_PATHS = "python-envs.workspaceSearchPaths"
 INTERPRETER = "python.defaultInterpreterPath"
+ENV_MANAGER = "python-envs.defaultEnvManager"
 PYTHON = "Scripts/python.exe" if os.name == "nt" else "bin/python"
 
 
@@ -64,7 +65,20 @@ def test_new_workspace(loras: pathlib.Path) -> None:
         SEARCH_PATHS: [".venv", "../.venv"],
         "other": 1,
         INTERPRETER: f"${{workspaceFolder}}/../.venv/{PYTHON}",
+        ENV_MANAGER: "",
     }
+
+
+def test_env_manager_selected_by_hand_is_kept(loras: pathlib.Path) -> None:
+    init(pathlib.Path("foo"))
+    path = loras / "foo/.vscode/settings.json"
+    path.write_text(json.dumps(read_settings(loras / "foo") | {ENV_MANAGER: "ms-python.python:venv"}))
+    
+    init(pathlib.Path("foo"))
+    assert read_settings(loras / "foo")[ENV_MANAGER] == "ms-python.python:venv"
+    
+    init(pathlib.Path("foo"), venv=pathlib.Path(".venv"))
+    assert read_settings(loras / "foo")[ENV_MANAGER] == ""
 
 
 def test_existing_workspace_is_only_added_to(loras: pathlib.Path) -> None:

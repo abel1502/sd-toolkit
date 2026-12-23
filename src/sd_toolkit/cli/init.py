@@ -20,6 +20,7 @@ _VSCODE_SETTINGS = pathlib.Path(".vscode/settings.json")
 
 _SEARCH_PATHS_KEY = "python-envs.workspaceSearchPaths"
 _INTERPRETER_KEY = "python.defaultInterpreterPath"
+_ENV_MANAGER_KEY = "python-envs.defaultEnvManager"
 # The extension's own default, which is lost once the setting is specified
 _DEFAULT_SEARCH_PATHS = [".venv", "*/.venv"]
 
@@ -110,7 +111,7 @@ def _write_settings(
         original = _read_settings(target) if exists else _read_settings(source) if source.exists() else {}
     except ValueError as e:
         warn(f"{e}. Add the virtual environment by hand: {search_path!r} to {_SEARCH_PATHS_KEY!r}, "
-             f"and {interpreter!r} as {_INTERPRETER_KEY!r}")
+             f"{interpreter!r} as {_INTERPRETER_KEY!r}, and '' as {_ENV_MANAGER_KEY!r}")
         return
 
     current = original.get(_INTERPRETER_KEY, interpreter)
@@ -126,6 +127,12 @@ def _write_settings(
         search_paths = [*search_paths, search_path]
     settings[_SEARCH_PATHS_KEY] = search_paths
     settings[_INTERPRETER_KEY] = interpreter
+    # The interpreter is ignored if a manager is set, even in the user's own settings and to its default value. An empty
+    # one overrides that. VS Code replaces it once an environment is selected by hand, so such a choice is respected
+    if replace_interpreter or not exists:
+        settings[_ENV_MANAGER_KEY] = ""
+    else:
+        settings.setdefault(_ENV_MANAGER_KEY, "")
 
     if exists and settings == original:
         _print_file(_VSCODE_SETTINGS, "kept")
