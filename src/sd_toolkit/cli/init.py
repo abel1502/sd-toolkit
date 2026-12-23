@@ -3,6 +3,7 @@ import pathlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 from cyclopts import Parameter, Group, validators
@@ -164,6 +165,7 @@ def init(
         Parameter(group=_venv_group, validator=validators.Path(exists=True, file_okay=False)),
     ] = None,
     infer_venv: typing.Annotated[bool, Parameter(group=_venv_group, negative="")] = False,
+    open: typing.Annotated[bool, Parameter(negative="")] = False,
 ) -> None:
     """
     Create a LoRA workspace from the template, or add the missing parts to an existing one.
@@ -187,6 +189,8 @@ def init(
         the one sdt is running from if that isn't set.
     infer_venv
         Use the virtual environment sdt is running from, regardless of the user configuration.
+    open
+        Open the workspace in VS Code afterwards.
     """
 
     workspace = workspace.resolve()
@@ -194,6 +198,10 @@ def init(
     # Everything is checked before writing anything
     selected_venv = _select_venv(venv, infer_venv)
     files = _select_template_files(template, model=model, scrape=scrape)
+    # Looked up explicitly, because on Windows it's a .cmd file, which wouldn't be found by its bare name
+    vscode = shutil.which("code") if open else None
+    if open and vscode is None:
+        error("The VS Code command (code) isn't in PATH, can't use --open")
 
     console.print(f"[bold]{escape(workspace.name)}[/] [dim]→ {escape(str(workspace))}[/]")
     try:
@@ -208,7 +216,11 @@ def init(
             (workspace / target).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(template / file, workspace / target)
             _print_file(target, "created")
-    except OSError as e:
+
+        if vscode is not None:
+            # Not passed by path, since special characters (e.g. &) in the arguments of .cmd files aren't escaped
+            subprocess.run([vscode, "."], cwd=workspace, check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
         error(str(e))
 
 
