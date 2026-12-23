@@ -99,6 +99,23 @@ class Config:
 
         return self.CONFIG_DIR / "presets"
     
+    @property
+    def workspace_template_path(self) -> pathlib.Path:
+        """
+        The template `sdt init` creates LoRA workspaces from (see its help for the layout).
+        """
+
+        return self.CONFIG_DIR / "workspace_template"
+
+    @property
+    def workspace_venv(self) -> pathlib.Path | None:
+        """
+        The virtual environment `sdt init` sets up the workspaces with when none is given. `None` means the one
+        `sdt` is running from.
+        """
+
+        return None
+
     def make_sample_prompt(self, model: TrainedModel, lora_type: LoraType, trigger: str) -> Prompt:
         """
         The default sample prompt used when training a LoRA. Further chunks can be added to the result (see
