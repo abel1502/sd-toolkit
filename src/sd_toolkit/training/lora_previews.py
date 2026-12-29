@@ -21,11 +21,12 @@ if typing.TYPE_CHECKING:
     from sd_toolkit.training.forge import ForgeTemplate
     from sd_toolkit.training.loras import LoraFile, LoraFiles
     from sd_toolkit.widgets import PreviewWidget
+    from sd_toolkit.widgets.viewer import InfoFunc
 
 
 PREVIEW_SUFFIX: typing.Final[str] = ".preview.png"
 """
-What the names of the placed previews (see `LoraPreviews.place`) end with, after the name of the LoRA.
+What the names of the placed previews (see `LoraPreviewLine.place`) end with, after the name of the LoRA.
 """
 
 FINGERPRINT_KEY: typing.Final[str] = "sd_toolkit_preview"
@@ -167,152 +168,130 @@ class LoraPreview:
         fingerprint = hashlib.sha256(f"{template.fingerprint()}|{lora.weights_hash}".encode()).hexdigest()
         return cls(lora, template, cache.path(fingerprint, lora.name), fingerprint)
 
+    def image(self) -> TaggedImage:
+        return TaggedImage(self.path, Tags())
+
+    def info(self) -> dict[str, typing.Any]:
+        """
+        What to show in the widgets.
+        """
+
+        return {
+            "LoRA": self.lora.name,
+            "Step": self.lora.step,
+            "Prompt": self.template.prompt.pos.to_str(),
+            "Negative prompt": self.template.prompt.neg.to_str(),
+        }
+
 
 type LoraPreviewPred = typing.Callable[[LoraPreview], bool]
 type ColumnCaptions = bool | typing.Callable[[LoraFile], str]
 """
 `True` means the names of the LoRAs.
 """
-type RowCaptions = list[str] | typing.Mapping[int, str] | typing.Callable[[int], str | None]
+type RowCaptions = bool | list[str] | typing.Mapping[str, str] | typing.Callable[[str], str | None]
 """
-By the index of the prompt (see `LoraPreviews.templates`). A list must have all of them, while the missing keys of a
-mapping, and `None` returned from a function, mean no caption.
+`True` means the names of the lines. Otherwise, a list of the captions of all the lines, or a mapping or a function from
+the names. The missing keys of a mapping, and `None` returned from a function, mean no caption.
 """
+
+
+def _preview_widget(previews: typing.Iterable[LoraPreview], info: InfoFunc, *, grid: bool) -> PreviewWidget:
+    from sd_toolkit.widgets import PreviewWidget
+
+    return PreviewWidget([preview.image() for preview in previews], info=info, grid=grid)
 
 
 @define(frozen=True, repr=False)
-class LoraPreviews(typing.Sequence[LoraPreview]):
+class LoraPreviewLine(typing.Sequence[LoraPreview]):
     """
-    The result of `LoraFiles.generate_previews`: the images generated with several LoRAs from one or several prompts
-    (i.e. templates). Ordered by the prompt, and then by the LoRA.
+    The result of `LoraFiles.generate_previews`: an image per LoRA, usually from the same prompt. To compare several
+    prompts, or to export a grid, put it into `LoraPreviews`.
 
-    The results of several generations can be put together with `+`.
+    The lines with different LoRAs can be joined with `+`.
     """
 
-    _previews: tuple[LoraPreview, ...] = field(factory=tuple, converter=tuple)
+    _previews: tuple[LoraPreview, ...] = field(factory=tuple, converter=lambda items: tuple(dict.fromkeys(items)))
+
+    @_previews.validator
+    def _check_previews(self, attribute: typing.Any, value: tuple[LoraPreview, ...]) -> None:
+        names = [preview.lora.name for preview in value]
+        if len({preview.lora for preview in value}) != len(value):
+            repeated = sorted({name for name in names if names.count(name) > 1})
+            raise ValueError(f"There are several previews of the same LoRA, choose one of them: {repeated}")
 
     @typing.overload
     def __getitem__(self, index: int) -> LoraPreview:
         ...
 
     @typing.overload
-    def __getitem__(self, index: slice) -> LoraPreviews:
+    def __getitem__(self, index: slice) -> LoraPreviewLine:
         ...
 
-    def __getitem__(self, index: int | slice) -> LoraPreview | LoraPreviews:
-        return LoraPreviews(self._previews[index]) if isinstance(index, slice) else self._previews[index]
+    def __getitem__(self, index: int | slice) -> LoraPreview | LoraPreviewLine:
+        return LoraPreviewLine(self._previews[index]) if isinstance(index, slice) else self._previews[index]
 
     def __len__(self) -> int:
         return len(self._previews)
 
-    def __add__(self, other: LoraPreviews) -> LoraPreviews:
-        if not isinstance(other, LoraPreviews):
+    def __add__(self, other: LoraPreviewLine) -> LoraPreviewLine:
+        if not isinstance(other, LoraPreviewLine):
             return NotImplemented
-        rows = LoraPreviews((*self._previews, *other._previews))._rows()
-        return LoraPreviews(preview for row in rows for preview in row if preview is not None)
-
-    @property
-    def templates(self) -> list[ForgeTemplate]:
-        """
-        The different prompts, in the order they first appear in.
-        """
-
-        result: dict[str, ForgeTemplate] = {}
-        for preview in self:
-            result.setdefault(preview.template.fingerprint(), preview.template)
-        return list(result.values())
+        return LoraPreviewLine((*self._previews, *other._previews))
 
     @property
     def loras(self) -> LoraFiles:
-        """
-        The different LoRAs, in the order they first appear in. E.g. for deploying the ones chosen by their previews:
-        `loras.deploy(only=previews.select(images=widget.selected()).loras)`.
-        """
-
         from sd_toolkit.training.loras import LoraFiles
 
-        return LoraFiles(dict.fromkeys(preview.lora for preview in self))
-
-    def _rows(self) -> list[list[LoraPreview | None]]:
-        """
-        A row per prompt with a column per LoRA. `None` for the combinations that weren't generated.
-        """
-
-        cells: dict[tuple[str, LoraFile], LoraPreview] = {}
-        for preview in self:
-            cells.setdefault((preview.template.fingerprint(), preview.lora), preview)
-        loras = self.loras
-        return [[cells.get((template.fingerprint(), lora)) for lora in loras] for template in self.templates]
+        return LoraFiles(preview.lora for preview in self)
 
     def select(
         self,
         where: LoraPreviewPred | None = None,
         *,
         loras: typing.Collection[LoraFile] | None = None,
-        prompts: typing.Collection[int] | None = None,
         images: typing.Iterable[TaggedImage] | None = None,
-    ) -> LoraPreviews:
+    ) -> LoraPreviewLine:
         """
         Picks some of the previews: the ones matching all of the given conditions.
 
         :param loras: The LoRAs to keep the previews of.
-        :param prompts: The prompts to keep, by their indices in `templates`.
-        :param images: Keep these ones, e.g. `SelectionWidget(previews.images(), ...).selected()`.
+        :param images: Keep these ones, e.g. `SelectionWidget(line.images(), ...).selected()`.
         """
 
         result = list(self._previews)
         if loras is not None:
             result = [preview for preview in result if preview.lora in loras]
-        if prompts is not None:
-            templates = self.templates
-            fingerprints = {templates[idx].fingerprint() for idx in prompts}
-            result = [preview for preview in result if preview.template.fingerprint() in fingerprints]
         if images is not None:
             paths = {image.path for image in images}
             result = [preview for preview in result if preview.path in paths]
         if where is not None:
             result = [preview for preview in result if where(preview)]
-        return LoraPreviews(result)
+        return LoraPreviewLine(result)
 
     def images(self) -> list[TaggedImage]:
         """
         For viewing them in the widgets, e.g. choosing the best ones in a `SelectionWidget` (see `select`).
         """
 
-        return [TaggedImage(preview.path, Tags()) for preview in self]
+        return [preview.image() for preview in self]
 
     def preview(self, *, grid: bool = False) -> PreviewWidget:
         """
         :param grid: Whether to start in the grid view.
         """
 
-        from sd_toolkit.widgets import PreviewWidget
-
-        by_path = {preview.path: preview for preview in self}
-        return PreviewWidget(
-            self.images(),
-            info={
-                "LoRA": lambda image: by_path[image.path].lora.name,
-                "Step": lambda image: by_path[image.path].lora.step,
-                "Prompt": lambda image: by_path[image.path].template.prompt,
-            },
-            grid=grid,
-        )
+        infos = {preview.path: preview.info() for preview in self}
+        return _preview_widget(self, lambda image: infos[image.path], grid=grid)
 
     def place(self, *, overwrite: bool = False) -> LoraFiles:
         """
-        Makes these the previews of their LoRAs: copies them next to the files, as `<name>.preview.png`. There must be
-        one per LoRA, so if there are several prompts, choose one first, e.g. `previews.select(prompts=[0]).place()`.
-
-        The previews placed there earlier are replaced.
+        Makes these the previews of their LoRAs: copies them next to the files, as `<name>.preview.png`. The previews
+        placed there earlier are replaced.
 
         :param overwrite: Also replace the previews that weren't made by `LoraFiles.generate_previews`.
         :returns: The LoRAs, e.g. to `LoraFiles.deploy` them.
         """
-
-        loras = self.loras
-        if len(loras) != len(self):
-            raise ValueError("There are several previews of the same LoRA, choose one of them (see `select`)")
 
         for preview in self:
             lora = preview.lora
@@ -328,59 +307,161 @@ class LoraPreviews(typing.Sequence[LoraPreview]):
             tmp = dest.with_name(dest.name + ".tmp")
             shutil.copyfile(preview.path, tmp)
             tmp.replace(dest)
-        return loras
+        return self.loras
 
-    def _row_captions(self, captions: RowCaptions | None) -> list[str]:
-        count = len(self.templates)
+    def __repr__(self) -> str:
+        return f"<LoraPreviewLine: {', '.join(preview.lora.name for preview in self) or 'empty'}>"
+
+
+@define(eq=False, repr=False)
+class LoraPreviews(typing.MutableMapping[str, LoraPreviewLine]):
+    """
+    The previews generated from several prompts, by the names given to them, e.g.
+    `previews["variant_a"] = loras.generate_previews(template)`. The lines don't have to be of the same LoRAs.
+    """
+
+    _lines: dict[str, LoraPreviewLine] = field(factory=dict, converter=dict)
+
+    def __getitem__(self, name: str) -> LoraPreviewLine:
+        return self._lines[name]
+
+    def __setitem__(self, name: str, line: LoraPreviewLine) -> None:
+        self._lines[name] = line
+
+    def __delitem__(self, name: str) -> None:
+        del self._lines[name]
+
+    def __iter__(self) -> typing.Iterator[str]:
+        return iter(self._lines)
+
+    def __len__(self) -> int:
+        return len(self._lines)
+
+    def _all(self) -> list[LoraPreview]:
+        # Without the repeated ones, in case the same line is there under several names
+        return list(dict.fromkeys(preview for line in self.values() for preview in line))
+
+    @property
+    def loras(self) -> LoraFiles:
+        """
+        The different LoRAs, in the order they first appear in. E.g. for deploying the ones chosen by their previews:
+        `loras.deploy(dest, only=previews.select(images=widget.selected()).loras)`.
+        """
+
+        from sd_toolkit.training.loras import LoraFiles
+
+        return LoraFiles(dict.fromkeys(preview.lora for preview in self._all()))
+
+    def select(
+        self,
+        where: LoraPreviewPred | None = None,
+        *,
+        names: typing.Iterable[str] | None = None,
+        loras: typing.Collection[LoraFile] | None = None,
+        images: typing.Iterable[TaggedImage] | None = None,
+    ) -> LoraPreviews:
+        """
+        Picks some of the previews: the ones matching all of the given conditions. The lines with nothing left are
+        dropped.
+
+        :param names: The lines to keep, in this order.
+        :param loras: The LoRAs to keep the previews of.
+        :param images: Keep these ones, e.g. `SelectionWidget(previews.images(), ...).selected()`.
+        """
+
+        images = list(images) if images is not None else None
+        lines = {
+            name: self[name].select(where, loras=loras, images=images)
+            for name in (names if names is not None else self)
+        }
+        return LoraPreviews({name: line for name, line in lines.items() if line})
+
+    def images(self) -> list[TaggedImage]:
+        """
+        For viewing them in the widgets, e.g. choosing the best ones in a `SelectionWidget` (see `select`).
+        """
+
+        return [preview.image() for preview in self._all()]
+
+    def preview(self, *, grid: bool = False) -> PreviewWidget:
+        """
+        :param grid: Whether to start in the grid view.
+        """
+
+        names: dict[pathlib.Path, list[str]] = {}
+        for name, line in self.items():
+            for preview in line:
+                names.setdefault(preview.path, []).append(name)
+        infos = {
+            preview.path: {"Name": ", ".join(names[preview.path])} | preview.info() for preview in self._all()
+        }
+        return _preview_widget(self._all(), lambda image: infos[image.path], grid=grid)
+
+    def place(self, *, overwrite: bool = False) -> LoraFiles:
+        """
+        Makes these the previews of their LoRAs (see `LoraPreviewLine.place`). There must be one per LoRA, e.g.
+        `previews.select(images=widget.selected()).place()`. To place a whole line, use `previews["name"].place()`.
+        """
+
+        return LoraPreviewLine(self._all()).place(overwrite=overwrite)
+
+    def _row_captions(self, captions: RowCaptions) -> list[str]:
         match captions:
-            case None:
-                return [""] * count
+            case bool():
+                return [name if captions else "" for name in self]
             case collections.abc.Mapping():
-                if extra := captions.keys() - set(range(count)):
-                    raise ValueError(f"There are no prompts {sorted(extra)}, only {count}")
-                return [captions.get(idx, "") for idx in range(count)]
+                if extra := captions.keys() - self.keys():
+                    raise ValueError(f"There are no lines {sorted(extra)}, only {list(self)}")
+                return [captions.get(name, "") for name in self]
             case _ if callable(captions):
-                return [captions(idx) or "" for idx in range(count)]
+                return [captions(name) or "" for name in self]
             case _:
-                if len(captions) != count:
-                    raise ValueError(f"There are {len(captions)} row captions for {count} prompts")
+                if len(captions) != len(self):
+                    raise ValueError(f"There are {len(captions)} row captions for {len(self)} lines")
                 return list(captions)
 
     def grid(
         self,
         *,
         column_captions: ColumnCaptions = False,
-        row_captions: RowCaptions | None = None,
+        row_captions: RowCaptions = False,
         max_side: int | None = None,
         max_pixels: int | None = None,
     ) -> Image.Image:
         """
-        Puts the previews into a single image, with a row per prompt and a column per LoRA. The combinations that weren't
+        Puts the previews into a single image, with a row per line and a column per LoRA. The combinations that weren't
         generated are left blank. The previews keep their original sizes, unless the whole grid is downscaled.
 
         :param column_captions: What to write above the columns: the names of the LoRAs, or what the function returns.
-        :param row_captions: What to write to the left of the rows, by the index of the prompt. See `RowCaptions`.
+        :param row_captions: What to write to the left of the rows: the names of the lines, or something else by them.
+            See `RowCaptions`.
         :param max_side: The maximum width and height of the grid. It's downscaled if it's larger.
         :param max_pixels: The maximum width × height of the grid.
         """
 
-        if not self:
+        loras = self.loras
+        if not loras:
             raise ValueError("There are no previews")
 
-        columns = [""] * len(self.loras)
+        columns = [""] * len(loras)
         if column_captions:
             get_caption = column_captions if callable(column_captions) else lambda lora: lora.name
-            columns = [get_caption(lora) for lora in self.loras]
+            columns = [get_caption(lora) for lora in loras]
         captions = self._row_captions(row_captions)
 
-        rows = self._rows()
+        rows: list[list[LoraPreview | None]] = []
+        for line in self.values():
+            by_lora = {preview.lora: preview for preview in line}
+            rows.append([by_lora.get(lora) for lora in loras])
         sizes: dict[pathlib.Path, tuple[int, int]] = {}
-        for preview in self:
+        for preview in self._all():
             with Image.open(preview.path) as image:
                 sizes[preview.path] = image.size
         # Common for all the rows, so that the columns are aligned even if the prompts have different sizes
         column_width = max(width for width, _ in sizes.values())
-        row_heights = [max(sizes[preview.path][1] for preview in row if preview is not None) for row in rows]
+        row_heights = [
+            max((sizes[preview.path][1] for preview in row if preview is not None), default=0) for row in rows
+        ]
 
         # The captions are wrapped to the width of a column, so the longest word has to fit
         font_size = max(column_width / 20, 12)
@@ -441,7 +522,7 @@ class LoraPreviews(typing.Sequence[LoraPreview]):
         path: pathlib.Path | str,
         *,
         column_captions: ColumnCaptions = False,
-        row_captions: RowCaptions | None = None,
+        row_captions: RowCaptions = False,
         max_side: int | None = None,
         max_pixels: int | None = None,
         quality: int = 90,
@@ -469,7 +550,7 @@ class LoraPreviews(typing.Sequence[LoraPreview]):
         image.save(path, quality=quality)
 
     def __repr__(self) -> str:
-        return f"<LoraPreviews: {len(self)} images, {len(self.loras)} LoRAs, {len(self.templates)} prompts>"
+        return f"<LoraPreviews: {', '.join(f'{name} ({len(line)})' for name, line in self.items()) or 'empty'}>"
 
 
 __all__ = [
@@ -483,5 +564,6 @@ __all__ = [
     "LoraPreviewPred",
     "ColumnCaptions",
     "RowCaptions",
+    "LoraPreviewLine",
     "LoraPreviews",
 ]

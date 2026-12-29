@@ -14,13 +14,14 @@ import re
 import shutil
 import threading
 
+import attrs
 from attrs import define, field
 from loguru import logger
 from PIL import Image
 
 from sd_toolkit.config import Config
 from sd_toolkit.servers import ServerConfig, ServerError, ServerUnavailableError, LocalServer
-from sd_toolkit.training.prompt import escape_weighting, Prompt
+from sd_toolkit.training.prompt import PromptChunk, PromptChunks, escape_weighting, PromptChanges, Prompt
 if typing.TYPE_CHECKING:
     from sd_toolkit.training.loras import LoraFile
 
@@ -28,6 +29,10 @@ if typing.TYPE_CHECKING:
 LORA_PLACEHOLDER: typing.Final[str] = "{lora}"
 """
 Stands for the name of the LoRA in a `ForgeTemplate`.
+"""
+WEIGHT_PLACEHOLDER: typing.Final[str] = "{weight}"
+"""
+Stands for `ForgeTemplate.lora_weight` in its prompt.
 """
 
 _STAGING_SUBDIR: typing.Final[str] = "_sd_toolkit_tmp"
@@ -40,9 +45,34 @@ _INFOTEXT_PARAM: typing.Final[re.Pattern] = re.compile(r'\s*([\w\s\-\/]+):\s*("(
 # These are expected to be different in the generated image
 _UNCHECKED_PARAMS: typing.Final[frozenset[str]] = frozenset({"Lora hashes", "Version"})
 
+# The API's names of the parameters that are fields of `Prompt`
+_PROMPT_PARAMS: typing.Final[dict[str, str]] = {
+    "width": "Size",
+    "height": "Size",
+    "seed": "Seed",
+    "steps": "Steps",
+    "cfg_scale": "CFG scale",
+    "sampler_name": "Sampler",
+}
+
 
 def _parse_parameters(text: str) -> dict[str, str]:
     return {key.strip(): value.strip() for key, value in _INFOTEXT_PARAM.findall(text)}
+
+
+def _prompt_params(parameters: str) -> dict[str, typing.Any]:
+    """
+    The parameters of an infotext that are fields of `Prompt`, by their names in the API.
+    """
+
+    params = _parse_parameters(parameters)
+    result: dict[str, typing.Any] = {}
+    if (size := re.fullmatch(r"(\d+)x(\d+)", params.get("Size", ""))) is not None:
+        result.update(width=int(size[1]), height=int(size[2]))
+    for name, convert in dict(seed=int, steps=int, cfg_scale=float, sampler_name=str).items():
+        with contextlib.suppress(KeyError, ValueError):
+            result[name] = convert(params[_PROMPT_PARAMS[name]])
+    return result
 
 
 def _same_value(a: typing.Any, b: typing.Any) -> bool:
@@ -86,20 +116,25 @@ class ForgeTemplate:
     a good image in the UI, and then use `from_image`: the same image is then generated with each of the LoRAs.
     """
 
-    prompt: str
+    prompt: Prompt = field(validator=attrs.validators.instance_of(Prompt))
     """
-    In Forge's syntax, containing `<lora:{lora}:1>`.
+    The same as for the samples made during the training (e.g. one of `TrainingConfig.sample_prompts`). The LoRA is
+    added to the end, unless it's already there as `<lora:{lora}:{weight}>` (or with a fixed weight).
     """
-    negative_prompt: str = ""
     parameters: str = ""
     """
     The other parameters, as written by Forge under the generated images (`Steps: 32, Sampler: ...`). They're only
-    interpreted by Forge itself, so everything it (or its extensions) can paste into the UI is supported.
+    interpreted by Forge itself, so everything it (or its extensions) can paste into the UI is supported. The ones in
+    `prompt` have priority.
+    """
+    lora_weight: float = 1.0
+    """
+    Only has effect if the LoRA isn't in `prompt` with a fixed weight.
     """
     options: dict[str, typing.Any] = field(factory=dict)
     """
     The parameters of the `/sdapi/v1/txt2img` API, e.g. `{"steps": 32, "sampler_name": "Euler", "enable_hr": True}`.
-    Have priority over `parameters`.
+    Have priority over `parameters` and `prompt`.
     """
     scripts: dict[str, list[typing.Any]] = field(factory=dict)
     """
@@ -129,64 +164,70 @@ class ForgeTemplate:
         :param weight: The weight of the LoRA. Only used if there's none in the prompt.
         """
 
-        prompt, negative_prompt, parameters = _split_infotext(infotext)
-        result = cls(prompt=prompt, negative_prompt=negative_prompt, parameters=parameters)
-        result._insert_placeholder(lora, weight)
-        return result
-
-    @classmethod
-    def from_prompt(
-        cls,
-        prompt: Prompt,
-        *,
-        weight: float = 1.0,
-        options: typing.Mapping[str, typing.Any] | None = None,
-        scripts: typing.Mapping[str, list[typing.Any]] | None = None,
-        settings: typing.Mapping[str, typing.Any] | None = None,
-    ) -> ForgeTemplate:
-        """
-        :param prompt: E.g. one of `TrainingConfig.sample_prompts`. The LoRA is added to its end, unless it's already
-            there (as `<lora:{lora}:1>` in a `raw` chunk).
-        :param options: Has priority over the parameters in the prompt. See the fields for the rest.
-        """
-
-        if prompt.kohya_extra:
-            logger.warning(f"Ignoring the sd-scripts options in Forge's prompt: {prompt.kohya_extra}")
-
-        prompt_options = dict(
-            width=prompt.width,
-            height=prompt.height,
-            seed=prompt.seed,
-            steps=prompt.steps,
-            cfg_scale=prompt.cfg_scale,
-            sampler_name=prompt.sampler,
-        )
-        result = cls(
-            prompt=prompt.pos.to_str(escape_weighting),
-            negative_prompt=prompt.neg.to_str(escape_weighting),
-            options={key: value for key, value in prompt_options.items() if value is not None} | dict(options or {}),
-            scripts=dict(scripts or {}),
-            settings=dict(settings or {}),
-        )
-        if LORA_PLACEHOLDER not in result.prompt:
-            result._insert_placeholder(None, weight)
-        return result
-
-    def _insert_placeholder(self, lora: str | None, weight: float) -> None:
-        names = list(dict.fromkeys(_LORA_TAG.findall(self.prompt)))
+        pos, neg, parameters = _split_infotext(infotext)
+        names = list(dict.fromkeys(_LORA_TAG.findall(pos)))
         if lora is None and len(names) > 1:
             raise ValueError(f"There are several LoRAs in the prompt, pass the one to replace as `lora`: {names}")
         if lora is not None and lora not in names:
             raise ValueError(f"LoRA {lora!r} isn't in the prompt, only {names}")
 
-        if not names:
-            self.prompt = f"{self.prompt} <lora:{LORA_PLACEHOLDER}:{weight:g}>".strip()
-            return
+        if names:
+            name = re.escape(lora if lora is not None else names[0])
+            tag = re.search(rf"<lora:{name}:(-?\d*\.?\d+)>", pos)
+            if tag is not None:
+                weight = float(tag[1])
 
-        pattern = re.compile(rf"(?<=<lora:){re.escape(lora if lora is not None else names[0])}(?=[:>])")
-        self.prompt = pattern.sub(LORA_PLACEHOLDER, self.prompt)
-        # There may be a separate prompt for the hires fix
-        self.parameters = pattern.sub(LORA_PLACEHOLDER, self.parameters)
+            def insert_placeholders(text: str) -> str:
+                if tag is not None:
+                    text = text.replace(tag[0], f"<lora:{LORA_PLACEHOLDER}:{WEIGHT_PLACEHOLDER}>")
+                # In case it's there several times with different weights, which are kept then
+                return re.sub(rf"(?<=<lora:){name}(?=[:>])", lambda _: LORA_PLACEHOLDER, text)
+
+            pos = insert_placeholders(pos)
+            # There may be a separate prompt for the hires fix
+            parameters = insert_placeholders(parameters)
+
+        params = _prompt_params(parameters)
+        return cls(
+            prompt=Prompt(
+                # Not with `add`, to keep the text exactly as it is
+                pos=PromptChunks([PromptChunk("main", pos, raw=True)]),
+                neg=PromptChunks([PromptChunk("main", neg, raw=True)]),
+                sampler=params.pop("sampler_name", None),
+                **params,
+            ),
+            parameters=parameters,
+            lora_weight=weight,
+        )
+
+    def __attrs_post_init__(self) -> None:
+        if self.prompt.kohya_extra:
+            logger.warning(f"Ignoring the sd-scripts options in Forge's prompt: {self.prompt.kohya_extra}")
+
+    def edit(
+        self,
+        *,
+        lora_weight: float | None = None,
+        options: typing.Mapping[str, typing.Any] | None = None,
+        scripts: typing.Mapping[str, list[typing.Any] | None] | None = None,
+        settings: typing.Mapping[str, typing.Any] | None = None,
+        **changes: typing.Unpack[PromptChanges],
+    ) -> ForgeTemplate:
+        """
+        Returns a changed copy, e.g. `template.edit(pos=dict(outfit="swimsuit"), seed=5, lora_weight=0.8)`.
+
+        :param options: Added to the current ones, `None` values remove them. The same for `scripts` and `settings`.
+        :param changes: The changes to the prompt, see `Prompt.edit`.
+        """
+
+        result = self.clone()
+        result.prompt = self.prompt.edit(**changes)
+        if lora_weight is not None:
+            result.lora_weight = lora_weight
+        for name, values in dict(options=options, scripts=scripts, settings=settings).items():
+            merged = getattr(result, name) | dict(values or {})
+            setattr(result, name, {key: value for key, value in merged.items() if value is not None})
+        return result
 
     def clone(self) -> ForgeTemplate:
         return copy.deepcopy(self)
@@ -197,19 +238,50 @@ class ForgeTemplate:
         """
 
         # Note: Not `attrs.asdict`, so that adding new fields doesn't have to change it
-        data = [self.prompt, self.negative_prompt, self.parameters, self.options, self.scripts, self.settings]
+        data = [*self._texts(LORA_PLACEHOLDER), self._all_options(), self.scripts, self.settings]
         return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    def _fill(self, text: str, lora: str) -> str:
+        return text.replace(WEIGHT_PLACEHOLDER, f"{self.lora_weight:g}").replace(LORA_PLACEHOLDER, lora)
+
+    def _texts(self, lora: str | None) -> tuple[str, str, str]:
+        """
+        The prompt and the negative prompt in Forge's syntax, and `parameters`.
+        """
+
+        prompt, negative_prompt = (chunks.to_str(escape_weighting) for chunks in (self.prompt.pos, self.prompt.neg))
+        if lora is None:
+            return prompt, negative_prompt, self.parameters
+        if LORA_PLACEHOLDER not in prompt:
+            prompt = f"{prompt} <lora:{LORA_PLACEHOLDER}:{WEIGHT_PLACEHOLDER}>".strip()
+        return self._fill(prompt, lora), self._fill(negative_prompt, lora), self._fill(self.parameters, lora)
+
+    def _all_options(self) -> dict[str, typing.Any]:
+        params = dict(
+            width=self.prompt.width,
+            height=self.prompt.height,
+            seed=self.prompt.seed,
+            steps=self.prompt.steps,
+            cfg_scale=self.prompt.cfg_scale,
+            sampler_name=self.prompt.sampler,
+        )
+        # Only what isn't in the infotext already
+        written = _prompt_params(self.parameters)
+        return {
+            key: value for key, value in params.items()
+            if value is not None and not _same_value(value, written.get(key))
+        } | self.options
 
     def to_request(self, lora: str | None) -> dict[str, typing.Any]:
         """
         The body of a request to `/sdapi/v1/txt2img`.
         """
 
-        def fill(value: typing.Any) -> typing.Any:
-            return value.replace(LORA_PLACEHOLDER, lora) if lora is not None and isinstance(value, str) else value
-
-        prompt, negative_prompt, parameters = map(fill, (self.prompt, self.negative_prompt, self.parameters))
-        options = {key: fill(value) for key, value in self.options.items()}
+        prompt, negative_prompt, parameters = self._texts(lora)
+        options = {
+            key: self._fill(value, lora) if lora is not None and isinstance(value, str) else value
+            for key, value in self._all_options().items()
+        }
         if options.get("enable_hr"):
             # Unlike the UI, the API fails without it
             options.setdefault("hr_additional_modules", ["Use same choices"])
@@ -440,11 +512,12 @@ class ForgeServer(LocalServer):
             and payload.get(key) not in (None, -1) and not _same_value(payload[key], value)
         ]
         if payload["infotext"] is not None:
+            overridden = {param for key, param in _PROMPT_PARAMS.items() if key in payload}
             expected = _parse_parameters(_split_infotext(payload["infotext"])[2])
             actual = _parse_parameters(_split_infotext(infotext)[2])
             differences += [
                 f"{key}: {actual.get(key, 'nothing')} instead of {value}" for key, value in expected.items()
-                if key not in _UNCHECKED_PARAMS and not _same_value(actual.get(key), value)
+                if key not in _UNCHECKED_PARAMS | overridden and not _same_value(actual.get(key), value)
             ]
         if differences:
             logger.warning(
@@ -455,6 +528,7 @@ class ForgeServer(LocalServer):
 
 __all__ = [
     "LORA_PLACEHOLDER",
+    "WEIGHT_PLACEHOLDER",
     "ForgeTemplate",
     "ForgeServer",
 ]

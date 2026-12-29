@@ -91,7 +91,7 @@ class TrainingConfig(abc.ABC):
         :param lora_type: What the LoRA is for.
         :param sample_prompts: Defaults to the one made by `Config.make_sample_prompt`. To tweak it, make it with
             the same function first, e.g.
-            `[Config.get().make_sample_prompt(model, lora_type, trigger).apply(lambda p: p.pos.add("extra", "outdoors"))]`.
+            `[Config.get().make_sample_prompt(model, lora_type, trigger).edit(pos=dict(extra="outdoors"))]`.
         :param desired_steps: See `set_steps`.
         :param kwargs: The subclass's own fields (e.g. `AIToolkitConfig.mask_tags`).
         """

@@ -1,7 +1,8 @@
 import pytest
 
 from sd_toolkit.tags import Tags
-from sd_toolkit.training import Prompt, PromptChunks, escape_weighting
+from sd_toolkit.training import Prompt, PromptChunks, escape_weighting, strip_weighting
+from sd_toolkit.training.config.ai_toolkit import _sample_item
 
 
 class TestPromptChunks:
@@ -55,6 +56,15 @@ class TestPromptChunks:
             chunks.set("missing", "x")
         with pytest.raises(KeyError):
             chunks["missing"]
+    
+    def test_update_and_replace(self) -> None:
+        chunks = PromptChunks.cast(dict(a="1", b="2, 3"))
+        assert chunks.update(dict(a=None, b="4, 5", c="6")).to_str() == "4, 5, 6"
+        assert chunks.update(lambda c: c.replace("5", "7").add("d", "0", start=True)).to_str() == "0, 4, 7, 6"
+        with pytest.raises(KeyError):
+            chunks.update(dict(missing=None))
+        with pytest.raises(ValueError, match="isn't in the prompt"):
+            chunks.replace("8", "9")
 
 
 class TestPrompt:
@@ -64,6 +74,17 @@ class TestPrompt:
         prompt = Prompt(pos=dict(quality="(masterpiece:1.2)", trigger="artist (style)"))
         prompt.pos.set("quality", "(masterpiece:1.2)", raw=True)
         assert prompt.to_kohya() == r"(masterpiece:1.2), artist \(style\)"
+    
+    def test_strip_weighting(self) -> None:
+        text = r"a (b) [c] \d:3"
+        assert strip_weighting(escape_weighting(text)) == text
+        assert strip_weighting(r"((a, b:1.2), [c]) d \(e: 3\)") == "a, b, c d (e: 3)"
+        assert strip_weighting("a, <lora:x:1>, b <lora:{lora}:{weight}>") == "a, b"
+        
+        # A prompt of Forge can be used for the training too
+        prompt = Prompt(pos=PromptChunks().add("main", r"(a:1.2), \(b\) <lora:{lora}:1>", raw=True))
+        assert prompt.to_kohya() == r"(a:1.2), \(b\)"
+        assert _sample_item(prompt)["prompt"] == "a, (b)"
     
     def test_options(self) -> None:
         prompt = Prompt(
@@ -104,6 +125,15 @@ class TestPrompt:
         cloned.kohya_extra["fs"] = 4
         assert prompt.pos["a"] == "1"
         assert prompt.kohya_extra == {"fs": 3}
+    
+    def test_edit(self) -> None:
+        prompt = Prompt(pos=dict(a="1"), neg="x", seed=1, steps=2, kohya_extra={"fs": 3})
+        original = prompt.clone()
+        edited = prompt.edit(pos=dict(a="2", b="3"), neg=dict(main=None), seed=None, kohya_extra={"g": 1})
+        assert edited == Prompt(pos=dict(a="2", b="3"), neg=dict(main=""), steps=2, kohya_extra={"fs": 3, "g": 1})
+        assert prompt == original
+        with pytest.raises(TypeError, match="sede"):
+            prompt.edit(sede=1)  # type: ignore
     
     def test_pipe_and_apply(self) -> None:
         prompt = Prompt(pos=dict(a="1"))

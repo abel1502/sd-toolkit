@@ -1,4 +1,13 @@
-from sd_toolkit.training.prompt import PromptChunk, PromptChunksLike, PromptChunks, escape_weighting, Prompt
+from sd_toolkit.training.prompt import (
+    PromptChunk,
+    PromptChunksLike,
+    PromptChunksChanges,
+    PromptChunks,
+    escape_weighting,
+    strip_weighting,
+    PromptChanges,
+    Prompt,
+)
 from sd_toolkit.training.config import (
     TrainedModel,
     LoraType,
@@ -13,7 +22,7 @@ from sd_toolkit.training.config import (
     AITKConcept,
     AIToolkitConfig,
 )
-from sd_toolkit.training.lora_previews import LoraPreview, LoraPreviews
+from sd_toolkit.training.lora_previews import LoraPreview, LoraPreviewLine, LoraPreviews
 from sd_toolkit.training.loras import LoraFile, LoraFiles
 from sd_toolkit.training.ai_toolkit import MetricSeries, AITKSample, AITKRun, AITKJobState, AITKJobStatus, AITKJobError, AITKJob, AITKServer
 from sd_toolkit.training.forge import ForgeTemplate, ForgeServer
@@ -21,8 +30,11 @@ from sd_toolkit.training.forge import ForgeTemplate, ForgeServer
 __all__ = [
     "PromptChunk",
     "PromptChunksLike",
+    "PromptChunksChanges",
     "PromptChunks",
     "escape_weighting",
+    "strip_weighting",
+    "PromptChanges",
     "Prompt",
     "TrainedModel",
     "LoraType",
@@ -37,6 +49,7 @@ __all__ = [
     "AITKConcept",
     "AIToolkitConfig",
     "LoraPreview",
+    "LoraPreviewLine",
     "LoraPreviews",
     "LoraFile",
     "LoraFiles",

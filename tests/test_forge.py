@@ -5,7 +5,7 @@ from loguru import logger
 from PIL import Image, PngImagePlugin
 
 from sd_toolkit.servers import ServerConfig, ServerError, ServerUnavailableError
-from sd_toolkit.training import ForgeServer, ForgeTemplate, Prompt
+from sd_toolkit.training import ForgeServer, ForgeTemplate, Prompt, PromptChunk, PromptChunks
 
 from tests.training_fixtures import FakeForge
 
@@ -30,47 +30,88 @@ def test_from_infotext(tmp_path: pathlib.Path) -> None:
 
     template = ForgeTemplate.from_image(tmp_path / "image.png")
     assert template == ForgeTemplate(
-        prompt="masterpiece, some \\(tag\\), <lora:{lora}:0.9>\nsecond line",
-        negative_prompt="bad, worse\nmore bad",
+        prompt=Prompt(
+            PromptChunks([PromptChunk("main", "masterpiece, some \\(tag\\), <lora:{lora}:{weight}>\nsecond line", raw=True)]),
+            PromptChunks([PromptChunk("main", "bad, worse\nmore bad", raw=True)]),
+            width=832,
+            height=1216,
+            seed=123,
+            steps=32,
+            cfg_scale=4.5,
+            sampler="Euler",
+        ),
         parameters=PARAMETERS.format("{lora}"),
+        lora_weight=0.9,
     )
     assert template.fingerprint() == template.clone().fingerprint()
     # Forge gets exactly what it wrote, apart from the LoRA
     assert template.to_request("new")["infotext"] == INFOTEXT.replace("<lora:old:", "<lora:new:")
+    # It's all in the infotext already
+    assert "seed" not in template.to_request("new")
 
     with pytest.raises(ValueError, match="No generation parameters"):
         ForgeTemplate.from_infotext("just a prompt")
-    assert ForgeTemplate.from_infotext("Negative prompt: a\nSteps: 1, Sampler: Euler, Seed: 1").negative_prompt == "a"
+    assert ForgeTemplate.from_infotext("Negative prompt: a\nSteps: 1, Sampler: Euler, Seed: 1").prompt.neg.to_str() == "a"
 
 
 def test_placeholder() -> None:
     params = "Steps: 1, Sampler: Euler, Seed: 1"
-    assert ForgeTemplate.from_infotext(f"a\n{params}", weight=0.7).prompt == "a <lora:{lora}:0.7>"
+    def text(template: ForgeTemplate) -> str:
+        return template.to_request("new")["prompt"]
+
+    assert text(ForgeTemplate.from_infotext(f"a\n{params}", weight=0.7)) == "a <lora:new:0.7>"
+    assert text(ForgeTemplate(Prompt("a"))) == "a <lora:new:1>"
+    assert text(ForgeTemplate(Prompt("<lora:{lora}:0.5>, a"))) == "<lora:new:0.5>, a"
+    assert text(ForgeTemplate.from_infotext(f"a <lora:x:0.8:0.5> b\n{params}")) == "a <lora:new:0.8:0.5> b"
 
     several = f"a <lora:x:1> <lora:xy:1>\n{params}"
     with pytest.raises(ValueError, match="several"):
         ForgeTemplate.from_infotext(several)
-    assert ForgeTemplate.from_infotext(several, lora="x").prompt == "a <lora:{lora}:1> <lora:xy:1>"
+    assert text(ForgeTemplate.from_infotext(several, lora="x")) == "a <lora:new:1> <lora:xy:1>"
     with pytest.raises(ValueError, match="isn't in the prompt"):
         ForgeTemplate.from_infotext(several, lora="z")
 
 
-def test_from_prompt() -> None:
-    template = ForgeTemplate.from_prompt(
+def test_structured() -> None:
+    template = ForgeTemplate(
         Prompt("a (b)", "c", width=64, steps=5, sampler="Euler"),
         options={"steps": 6, "enable_hr": True},
         scripts={"MaHiRo": [True]},
     )
-    assert template.prompt == "a \\(b\\) <lora:{lora}:1>"
+    assert template.to_request("x")["prompt"] == "a \\(b\\) <lora:x:1>"
+    with pytest.raises(TypeError):
+        ForgeTemplate("a")  # type: ignore
     request = template.to_request("x")
     assert request["infotext"] is None
     assert request["steps"] == 6 and request["width"] == 64 and request["sampler_name"] == "Euler"
     assert request["alwayson_scripts"] == {"MaHiRo": {"args": [True]}}
 
 
+def test_edit() -> None:
+    template = ForgeTemplate.from_infotext(INFOTEXT)
+    original = template.clone()
+    edited = template.edit(
+        pos=lambda pos: pos.replace("some", "other").add("extra", "c (d)"),
+        neg=dict(main="ugly"),
+        seed=5,
+        lora_weight=0.5,
+        options={"enable_hr": True, "a": 1},
+    )
+    assert template == original
+
+    request = edited.to_request("new")
+    assert request["prompt"] == "masterpiece, other \\(tag\\), <lora:new:0.5>\nsecond line, c \\(d\\)"
+    assert request["negative_prompt"] == "ugly"
+    # Only what's different from the infotext
+    assert request["seed"] == 5 and "steps" not in request
+    assert request["enable_hr"] and request["a"] == 1
+    assert edited.edit(options={"a": None}).options == {"enable_hr": True}
+    assert edited.edit(seed=123).fingerprint() != edited.fingerprint() == edited.edit().fingerprint()
+
+
 def test_ignored_parameters(tmp_path: pathlib.Path) -> None:
     fake = FakeForge(lora_dir=tmp_path)
-    template = ForgeTemplate("a", parameters=PARAMETERS)
+    template = ForgeTemplate(Prompt("a"), parameters=PARAMETERS)
     messages: list[str] = []
     logger.enable("sd_toolkit")
     sink = logger.add(messages.append, level="WARNING", format="{message}")
@@ -84,8 +125,11 @@ def test_ignored_parameters(tmp_path: pathlib.Path) -> None:
             fake.changes = {"Sampler: Euler": "Sampler: Other", ', Some extension: "a, b"': ""}
             for _ in range(2):
                 # Only reported once
-                ForgeServer.generate(forge, ForgeTemplate("b", parameters=PARAMETERS))
+                ForgeServer.generate(forge, ForgeTemplate(Prompt("b"), parameters=PARAMETERS))
             assert len(messages) == 1
+            # Overridden on purpose
+            forge.generate(ForgeTemplate(Prompt("b", sampler="DPM"), parameters=PARAMETERS))
+            assert len(messages) == 2 and "Sampler" not in messages[1]
             assert "Sampler: Other instead of Euler" in messages[0] and "Some extension: nothing" in messages[0]
     finally:
         logger.remove(sink)
@@ -98,7 +142,7 @@ def test_infotext_bug(tmp_path: pathlib.Path) -> None:
         "error": "ValueError", "detail": "", "body": "", "message": 'object has no field "mahiro"',
     })
     with fake.serve() as config, pytest.raises(ServerError) as e:
-        ForgeServer(config).generate(ForgeTemplate("a", parameters=PARAMETERS))
+        ForgeServer(config).generate(ForgeTemplate(Prompt("a"), parameters=PARAMETERS))
     assert "apply_infotext" in e.value.__notes__[0]
 
 

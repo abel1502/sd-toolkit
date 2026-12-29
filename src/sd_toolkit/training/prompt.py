@@ -22,6 +22,10 @@ class PromptChunk:
 
 
 type PromptChunksLike = PromptChunks | str | Tags | dict[str, str | Tags] | None
+type PromptChunksChanges = dict[str, str | Tags | None] | typing.Callable[[PromptChunks], typing.Any]
+"""
+See `PromptChunks.update`.
+"""
 
 
 def _chunk_text(text: str | Tags) -> str:
@@ -167,14 +171,51 @@ class PromptChunks:
             self._chunks[idx].text = ""
         return self
     
-    def to_str(self, escape: typing.Callable[[str], str] = lambda text: text) -> str:
+    def replace(self, old: str, new: str) -> PromptChunks:
+        """
+        Replaces a piece of text wherever it is, e.g. in a prompt taken from an image, which is a single chunk.
+        """
+        
+        if not any(old in chunk.text for chunk in self._chunks):
+            raise ValueError(f"{old!r} isn't in the prompt: {self.to_str()!r}")
+        for chunk in self._chunks:
+            chunk.text = chunk.text.replace(old, new)
+        return self
+    
+    def update(self, changes: PromptChunksChanges) -> PromptChunks:
+        """
+        Makes several changes at once.
+        
+        :param changes: The new texts of the chunks by their names: the existing ones are `set`, the new ones are added
+            to the end, and `None` clears a chunk (see `remove`). For anything else, a function calling the other
+            methods.
+        """
+        
+        if callable(changes):
+            changes(self)
+            return self
+        for name, text in changes.items():
+            if text is None:
+                self.remove(name)
+            else:
+                self[name] = text
+        return self
+    
+    def to_str(
+        self,
+        escape: typing.Callable[[str], str] = lambda text: text,
+        *,
+        convert_raw: typing.Callable[[str], str] = lambda text: text,
+    ) -> str:
         """
         The non-empty chunks joined with commas.
         
         :param escape: Applied to the chunks that aren't `raw`.
+        :param convert_raw: Applied to the ones that are.
         """
         
-        return ", ".join(chunk.text if chunk.raw else escape(chunk.text) for chunk in self._chunks if chunk.text)
+        texts = ((convert_raw if chunk.raw else escape)(chunk.text) for chunk in self._chunks)
+        return ", ".join(text for text in texts if text)
     
     def __str__(self) -> str:
         return self.to_str()
@@ -192,6 +233,31 @@ def escape_weighting(text: str) -> str:
     return _KOHYA_WEIGHTING_CHARS.sub(r"\\\1", text)
 
 
+def strip_extra_networks(text: str) -> str:
+    """
+    Removes the `<lora:name:1>` tags (and the like) of the web UIs.
+    """
+    
+    result = re.sub(r"<\w+:[^<>]*>", "", text)
+    if result == text:
+        return text
+    # What was around them
+    return re.sub(r",(\s*,)+", ",", result).strip().strip(",").strip()
+
+
+def strip_weighting(text: str) -> str:
+    """
+    Turns a text in the A1111-style syntax into a plain one: the inverse of `escape_weighting`, which also drops the
+    weights and the `<lora:name:1>` tags.
+    """
+    
+    return re.sub(
+        r"\\([\\()\[\]])|:\s*[+-]?[.\d]+\s*\)|[()\[\]]",
+        lambda match: match[1] or "",
+        strip_extra_networks(text),
+    )
+
+
 def _kohya_check_line(text: str) -> str:
     # In the sample prompts file, each line is split by " --" into the prompt and the options, with no way to
     # escape it. Line breaks are written as `\n` (sd-scripts converts them back).
@@ -200,10 +266,28 @@ def _kohya_check_line(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\n", "\\n")
 
 
+class PromptChanges(typing.TypedDict, total=False):
+    """
+    The arguments of `Prompt.edit`.
+    """
+    
+    pos: PromptChunksChanges
+    neg: PromptChunksChanges
+    width: int | None
+    height: int | None
+    seed: int | None
+    steps: int | None
+    cfg_scale: float | None
+    sampler: str | None
+    kohya_extra: dict[str, str | int | float]
+
+
 @define
 class Prompt:
     """
-    A generation prompt: the positive and the negative parts (see `PromptChunks`) and the generation parameters.
+    A generation prompt: the positive and the negative parts (see `PromptChunks`) and the generation parameters. Used
+    both for the samples made during the training (`TrainingConfig.sample_prompts`) and for the previews of the trained
+    LoRAs (`LoraFiles.generate_previews`).
     """
     
     pos: PromptChunks = field(factory=PromptChunks, converter=PromptChunks.cast)
@@ -232,6 +316,26 @@ class Prompt:
             kohya_extra=dict(self.kohya_extra),
         )
     
+    def edit(self, **changes: typing.Unpack[PromptChanges]) -> Prompt:
+        """
+        Returns a changed copy, e.g. `prompt.edit(pos=dict(outfit="swimsuit", quality=None), seed=5)`, or
+        `prompt.edit(pos=lambda pos: pos.replace("day", "night").add("extra", "outdoors", after="trigger"))`.
+        
+        :param changes: The new values of the fields. For `pos` and `neg`, the changes to make (see
+            `PromptChunks.update`). For `kohya_extra`, the options to add.
+        """
+        
+        if unknown := changes.keys() - PromptChanges.__optional_keys__:
+            raise TypeError(f"A prompt has no {sorted(unknown)}, only {sorted(PromptChanges.__optional_keys__)}")
+        
+        result = self.clone()
+        for name, value in changes.items():
+            if name in ("pos", "neg", "kohya_extra"):
+                getattr(result, name).update(value)
+            else:
+                setattr(result, name, value)
+        return result
+    
     def pipe[T](self, func: typing.Callable[[Prompt], T]) -> T:
         """
         Returns `func(self)`. Useful for chaining.
@@ -243,6 +347,7 @@ class Prompt:
         """
         Calls `func(self)` (ignoring the result) and returns `self`. Useful for chaining, e.g.
         `prompt.apply(lambda p: p.pos.add("extra", "outdoors")).apply(lambda p: p.neg.remove("quality"))`.
+        See `edit` for changing a copy instead.
         """
         
         func(self)
@@ -254,10 +359,14 @@ class Prompt:
         weighting syntax escaped in the chunks that aren't `raw`.
         """
         
-        parts = [_kohya_check_line(self.pos.to_str(escape_weighting))]
+        pos, neg = (
+            _kohya_check_line(chunks.to_str(escape_weighting, convert_raw=strip_extra_networks))
+            for chunks in (self.pos, self.neg)
+        )
+        parts = [pos]
         
         options: dict[str, typing.Any] = dict(
-            n=_kohya_check_line(self.neg.to_str(escape_weighting)),
+            n=neg,
             w=self.width,
             h=self.height,
             d=self.seed,
@@ -285,7 +394,11 @@ class Prompt:
 __all__ = [
     "PromptChunk",
     "PromptChunksLike",
+    "PromptChunksChanges",
     "PromptChunks",
     "escape_weighting",
+    "strip_extra_networks",
+    "strip_weighting",
+    "PromptChanges",
     "Prompt",
 ]

@@ -17,7 +17,7 @@ from sd_toolkit.tags import TagLike, Tag, TagCategory, TagsLike, Tags, tag_categ
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.masks import Mask
 from sd_toolkit.config import Config
-from sd_toolkit.training.prompt import Prompt
+from sd_toolkit.training.prompt import strip_weighting, Prompt
 from sd_toolkit.training.config.base import TrainedModel, config_accessor, TrainingConfig
 
 
@@ -153,8 +153,9 @@ def _tag_pattern(tag: Tag) -> str:
 
 
 def _sample_item(prompt: Prompt) -> dict[str, typing.Any]:
-    pos = prompt.pos.to_str()
-    neg = prompt.neg.to_str()
+    # Note: ai-toolkit doesn't parse the weighting syntax, so nothing is escaped, and the weights are dropped
+    pos = prompt.pos.to_str(convert_raw=strip_weighting)
+    neg = prompt.neg.to_str(convert_raw=strip_weighting)
     for text in (pos, neg):
         # ai-toolkit splits the prompts by "--" anywhere (for the inline options, like `--n`), with no way to escape it
         if "--" in text:
@@ -164,7 +165,6 @@ def _sample_item(prompt: Prompt) -> dict[str, typing.Any]:
     if prompt.kohya_extra:
         logger.warning(f"Ignoring the sd-scripts options in ai-toolkit's sample prompts: {prompt.kohya_extra}")
 
-    # Note: ai-toolkit doesn't parse the weighting syntax, so nothing is escaped
     item: dict[str, typing.Any] = dict(
         prompt=pos,
         neg=neg,

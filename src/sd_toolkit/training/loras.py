@@ -30,8 +30,9 @@ from sd_toolkit.training.lora_previews import (
     copy_png_renamed,
     PreviewCache,
     LoraPreview,
-    LoraPreviews,
+    LoraPreviewLine,
 )
+from sd_toolkit.training.prompt import Prompt
 if typing.TYPE_CHECKING:
     from sd_toolkit.training.forge import ForgeServer, ForgeTemplate
     from sd_toolkit.widgets import PreviewWidget
@@ -223,7 +224,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
         :param steps: The steps to keep. Each must be present.
         :param previews: Keep the ones these previews are of, e.g. `SelectionWidget(loras.previews(), ...).selected()`.
-            For the previews that weren't placed next to the files, see `LoraPreviews.select`.
+            For the previews that weren't placed next to the files, see `LoraPreviewLine.select`.
         """
 
         result = list(self._files)
@@ -251,21 +252,22 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
     def generate_previews(
         self,
-        templates: ForgeTemplate | typing.Iterable[ForgeTemplate],
+        template: ForgeTemplate | Prompt,
         *,
         forge: ForgeServer | None = None,
         cache_dir: pathlib.Path | str = ".lora_previews",
         regenerate: bool = False,
         progressbar: typing.Callable[[list[LoraPreview]], typing.Iterable[LoraPreview]] = lambda x: x,
-    ) -> LoraPreviews:
+    ) -> LoraPreviewLine:
         """
-        Generates a preview with each checkpoint in Forge from each of the templates. The LoRAs don't have to be
-        deployed there (see `ForgeServer.with_loras`).
+        Generates a preview with each checkpoint in Forge. The LoRAs don't have to be deployed there (see
+        `ForgeServer.with_loras`). To compare several prompts, put the results into `LoraPreviews`.
 
         The previews are only saved in the cache, and the ones already generated from the same template and the same
-        weights are taken from it. To put them next to the files, use `LoraPreviews.place`.
+        weights are taken from it. To put them next to the files, use `LoraPreviewLine.place`.
 
-        :param templates: What to generate, usually `ForgeTemplate.from_image`. One or several.
+        :param template: What to generate, usually `ForgeTemplate.from_image`, or a prompt, e.g. the same as the one used
+            for the samples during the training (`TrainingConfig.sample_prompts`).
         :param forge: Defaults to the one from the user configuration.
         :param cache_dir: Where the previews are saved. By default, a directory in the current one. It's never cleaned
             up automatically, but it's safe to delete.
@@ -276,24 +278,16 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
         from sd_toolkit.training.forge import ForgeServer, ForgeTemplate
 
-        # Copied, since they can be changed later
-        templates = [
-            template.clone() for template in ([templates] if isinstance(templates, ForgeTemplate) else templates)
-        ]
+        # Copied, since it can be changed later
+        template = ForgeTemplate(template.clone()) if isinstance(template, Prompt) else template.clone()
         cache = PreviewCache(cache_dir)
-
-        previews = LoraPreviews(dict.fromkeys(
-            LoraPreview.in_cache(cache, lora, template)
-            for template in templates for lora in self
-        ))
+        previews = LoraPreviewLine(LoraPreview.in_cache(cache, lora, template) for lora in self)
 
         # By the fingerprint, so that nothing is generated twice
         todo: dict[str, LoraPreview] = {}
-        # Grouped by the LoRA, since loading it takes a while
-        for lora in self:
-            for preview in previews.select(loras=[lora]):
-                if regenerate or not cache.fetch(preview.fingerprint, lora.name):
-                    todo.setdefault(preview.fingerprint, preview)
+        for preview in previews:
+            if regenerate or not cache.fetch(preview.fingerprint, preview.lora.name):
+                todo.setdefault(preview.fingerprint, preview)
         if not todo:
             return previews
 
@@ -314,7 +308,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
     def previews(self) -> list[TaggedImage]:
         """
         The existing previews next to the files, e.g. for choosing the best checkpoints in a `SelectionWidget` (see
-        `select`). For the ones that were only generated, see `LoraPreviews.images`.
+        `select`). For the ones that were only generated, see `LoraPreviewLine.images`.
         """
 
         return [TaggedImage(path, Tags()) for lora in self if (path := lora.preview_path) is not None]
@@ -322,7 +316,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
     def preview(self, *, grid: bool = False) -> PreviewWidget:
         """
         Shows the existing previews next to the files. For the ones that were only generated, see
-        `LoraPreviews.preview`.
+        `LoraPreviewLine.preview`.
 
         :param grid: Whether to start in the grid view.
         """
@@ -409,7 +403,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
     def deploy(
         self,
-        dest: pathlib.Path | str | None = None,
+        dest: pathlib.Path | str,
         *,
         only: LoraFiles | typing.Collection[int] | LoraPred | None = None,
         prune: bool = False,
@@ -419,10 +413,11 @@ class LoraFiles(typing.Sequence[LoraFile]):
         Copies the checkpoints with their sidecar files into another directory, e.g. where Forge looks for them. The
         files that are already there and are newer (e.g. the metadata was edited in Forge) are left alone.
 
-        E.g. `loras.deploy()` to try all of them out, and then `loras.deploy(only=[1500, 2000], prune=True)` to only
-        leave the best ones.
+        E.g. `loras.deploy("characters")` to try all of them out, and then
+        `loras.deploy("characters", only=[1500, 2000], prune=True)` to only leave the best ones.
 
-        :param dest: Defaults to `Config.lora_deploy_dir`.
+        :param dest: The directory. If it's relative, it's inside of `Config.lora_deploy_dir` (so `"."` is that directory
+            itself).
         :param only: Which ones to deploy: some of these files (see `select`), their steps, or a predicate.
         :param prune: Remove the rest of these checkpoints (i.e. the ones not in `only`) from `dest`, if they're there.
             Other files are never removed, including those with the same name but different weights.
@@ -430,7 +425,9 @@ class LoraFiles(typing.Sequence[LoraFile]):
         :returns: The deployed files.
         """
 
-        dest = pathlib.Path(dest) if dest is not None else Config.get().lora_deploy_dir
+        dest = pathlib.Path(dest)
+        if not dest.is_absolute():
+            dest = Config.get().lora_deploy_dir / dest
 
         chosen: LoraFiles
         match only:

@@ -176,7 +176,7 @@ class Config:
     @property
     def lora_deploy_dir(self) -> pathlib.Path:
         """
-        Where `LoraFiles.deploy` copies the LoRAs when no directory is given.
+        The directory that the relative paths given to `LoraFiles.deploy` are inside of.
         """
 
         self._fail()
