@@ -1,7 +1,7 @@
 import typing
 from datetime import datetime
 
-from pydantic import BaseModel, HttpUrl
+from pydantic import BaseModel, HttpUrl, BeforeValidator
 
 from sd_toolkit.gallery_dl.base import BaseGalleryDLPost
 from sd_toolkit.tags import Tag, TagsLike
@@ -88,9 +88,9 @@ class MastodonCard(BaseModel):
     height: int | None = None
     blurhash: str | None = None
     author_name: str | None = None
-    author_url: HttpUrl | None = None
+    author_url: HttpUrl | typing.Annotated[None, BeforeValidator(lambda x: x or None)] = None
     provider_name: str | None = None
-    provider_url: HttpUrl | None = None
+    provider_url: HttpUrl | typing.Annotated[None, BeforeValidator(lambda x: x or None)] = None
     html: str | None = None
     published_at: datetime | None = None
 
