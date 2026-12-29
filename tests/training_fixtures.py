@@ -172,6 +172,7 @@ class FakeForge(FakeServer):
 @define
 class FakeAIToolkit(FakeServer):
     jobs: dict[str, dict[str, typing.Any]] = field(factory=dict)
+    training_folder: pathlib.Path | None = None
     running_queues: set[str] = field(factory=set)
 
     def __attrs_post_init__(self) -> None:
@@ -183,6 +184,7 @@ class FakeAIToolkit(FakeServer):
 
         self.routes = {
             "GET /api/auth": lambda body, query: {"isAuthenticated": True},
+            "GET /api/settings": lambda body, query: {"TRAINING_FOLDER": str(self.training_folder or "output")},
             "GET /api/jobs": lambda body, query: (
                 (200, self.jobs.get(query["id"])) if "id" in query else {"jobs": list(self.jobs.values())}
             ),
@@ -197,11 +199,11 @@ class FakeAIToolkit(FakeServer):
 
     def _save_job(self, body: dict[str, typing.Any], query: dict[str, str]) -> typing.Any:
         changes = dict(name=body["name"], gpu_ids=body["gpu_ids"], job_config=json.dumps(body["job_config"]))
+        if any(job["name"] == body["name"] and job["id"] != body.get("id") for job in self.jobs.values()):
+            return 409, {"error": "Job name already exists"}
         if "id" in body:
             self.jobs[body["id"]] |= changes
             return self.jobs[body["id"]]
-        if any(job["name"] == body["name"] for job in self.jobs.values()):
-            return 409, {"error": "Job name already exists"}
         job = dict(
             id=f"job{len(self.jobs)}",
             status="stopped",

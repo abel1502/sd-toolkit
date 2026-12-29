@@ -11,6 +11,7 @@ import fnmatch
 import attrs
 from attrs import define, field
 from loguru import logger
+from xxhash import xxh3_128_hexdigest
 import yaml
 
 from sd_toolkit.tags import TagLike, Tag, TagCategory, TagsLike, Tags, tag_category
@@ -27,6 +28,113 @@ MANIFEST_VERSION: typing.Final[int] = 1
 _MANIFEST_SKIPPED_CATEGORIES: typing.Final[frozenset[str]] = frozenset({"general", "unknown"})
 
 
+type _ManifestImages = dict[pathlib.Path, str | dict[str, typing.Any]]
+"""
+The entries of a manifest, with absolute paths (including the ones of the masks).
+"""
+
+
+def _common_directory(paths: typing.Iterable[pathlib.Path]) -> pathlib.Path | None:
+    """
+    The directory that has all of the files, apart from the ones on other drives than the first one.
+    """
+
+    result: pathlib.Path | None = None
+    for path in paths:
+        if result is None:
+            result = path.parent
+        elif path.anchor == result.anchor:
+            while not path.is_relative_to(result):
+                result = result.parent
+    return result
+
+
+def _dump_manifest(
+    categories: typing.Mapping[str, str],
+    images: _ManifestImages,
+    path_str: typing.Callable[[pathlib.Path], str],
+    base_path: pathlib.Path | None = None,
+) -> str:
+    def dump(value: typing.Any) -> str:
+        return json.dumps(value, ensure_ascii=False)
+
+    def dump_spec(spec: str | dict[str, typing.Any]) -> str:
+        if isinstance(spec, dict) and "mask" in spec:
+            spec = spec | {"mask": path_str(spec["mask"])}
+        return dump(spec)
+
+    # Note: The same layout as the extension's own `write_manifest`. One image per line: compact, yet still readable and
+    # diffable
+    base_path_line = f'"base_path": {dump(base_path.as_posix())},\n' if base_path is not None else ""
+    lines = ",\n".join(f"{dump(path_str(path))}: {dump_spec(spec)}" for path, spec in images.items())
+    return (
+        f'{{\n"format": "{MANIFEST_FORMAT}",\n"version": {MANIFEST_VERSION},\n{base_path_line}'
+        f'"categories": {dump(dict(sorted(categories.items())))},\n'
+        f'"images": {{\n{lines}\n}}\n}}\n'
+    )
+
+
+def _render_manifest(categories: typing.Mapping[str, str], images: _ManifestImages) -> str:
+    masks = [spec["mask"] for spec in images.values() if isinstance(spec, dict) and "mask" in spec]
+    base_path = _common_directory([*images, *masks])
+
+    def path_str(path: pathlib.Path) -> str:
+        assert base_path is not None
+        return (path.relative_to(base_path) if path.is_relative_to(base_path) else path).as_posix()
+
+    return _dump_manifest(categories, images, path_str, base_path)
+
+
+def _read_manifest(path: pathlib.Path) -> tuple[dict[str, str], _ManifestImages]:
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if (manifest["format"], manifest["version"]) != (MANIFEST_FORMAT, MANIFEST_VERSION):
+        raise ValueError(f"Unknown manifest format: {manifest['format']!r}, version {manifest['version']!r}")
+
+    base_path = path.resolve().parent / manifest.get("base_path", ".")
+    images: _ManifestImages = {}
+    for image_path, spec in manifest["images"].items():
+        if isinstance(spec, dict) and "mask" in spec:
+            spec = spec | {"mask": (base_path / spec["mask"]).resolve()}
+        images[(base_path / image_path).resolve()] = spec
+    return manifest["categories"], images
+
+
+def hash_manifest(path: pathlib.Path | str) -> str:
+    return xxh3_128_hexdigest(pathlib.Path(path).read_bytes())
+
+
+def hash_legacy_manifest(path: pathlib.Path | str) -> str:
+    """
+    What `hash_manifest` would be if the manifest was written before they had a `base_path` (then the paths were relative
+    to the manifest), for recognizing the trainings launched back then.
+    """
+
+    path = pathlib.Path(path)
+    root = path.resolve().parent
+
+    def path_str(path: pathlib.Path) -> str:
+        try:
+            return path.relative_to(root, walk_up=True).as_posix()
+        except ValueError:
+            # On another drive
+            return path.as_posix()
+
+    return xxh3_128_hexdigest(_dump_manifest(*_read_manifest(path), path_str).encode())
+
+
+def move_manifest(source: pathlib.Path, dest: pathlib.Path) -> None:
+    """
+    Moves a manifest, updating it if it was written before they had a `base_path`. The result is the same as if it was
+    written there in the first place.
+    """
+
+    # Under a temporary name first, so that an interrupted write isn't mistaken for the whole manifest
+    tmp = dest.with_name(dest.name + ".tmp")
+    tmp.write_text(_render_manifest(*_read_manifest(source)), encoding="utf-8", newline="\n")
+    tmp.replace(dest)
+    source.unlink()
+
+
 def write_manifest(
     dataset: typing.Iterable[TaggedImage],
     dest: pathlib.Path | str,
@@ -34,12 +142,12 @@ def write_manifest(
     weight: typing.Callable[[TaggedImage], float] | None = None,
     mask: typing.Callable[[TaggedImage], pathlib.Path | str | None] | None = None,
     with_categories: bool = True,
-    relative: bool = True,
     overwrite: bool = False,
 ) -> None:
     """
     Writes a dataset manifest of the sd-toolkit-compat extension of ai-toolkit: a single JSON file with the paths of
-    the images (which are referenced in place) and their tags. See `sdt_compat/manifest.py` in the extension for the
+    the images (which are referenced in place) and their tags. The paths are relative to its `base_path`, which is the
+    absolute path of the directory they're all in, so the manifest itself can be moved freely. See `sdt_compat/manifest.py` in the extension for the
     format.
 
     :param weight: Computes the sampling weight of an image (within its group, see the extension's `balance` option).
@@ -48,24 +156,15 @@ def write_manifest(
     :param with_categories: Whether to include the tags' categories (`tag_category`), for the `{category: ...}`
         patterns. They're stored by the tag name, so if a name has different categories in different places, the
         first one is used (with a warning).
-    :param relative: Whether to write the image and mask paths relative to the manifest, where possible.
     """
 
     dest = pathlib.Path(dest).resolve()
     if dest.exists() and not overwrite:
         raise FileExistsError(f"{dest} already exists and overwrite is not specified")
 
-    def path_str(path: pathlib.Path) -> str:
-        if relative:
-            try:
-                return path.relative_to(dest.parent, walk_up=True).as_posix()
-            except ValueError:
-                pass  # On another drive
-        return path.as_posix()
-
     categories: dict[str, str] = {}
     conflicts: dict[str, set[str]] = {}
-    images: dict[str, typing.Any] = {}
+    images: _ManifestImages = {}
     for image in dataset:
         path = pathlib.Path(image.path).resolve()
 
@@ -78,8 +177,6 @@ def write_manifest(
                 if previous != category:
                     conflicts.setdefault(tag.tag, {previous}).add(category)
 
-        key = path_str(path)
-
         spec: typing.Any = image.tags.to_hierarchical_str(trailing_comma=False)
         extra: dict[str, typing.Any] = {}
         if weight is not None:
@@ -88,13 +185,13 @@ def write_manifest(
             mask_path = pathlib.Path(mask_path).resolve()
             if not mask_path.is_file():
                 raise FileNotFoundError(f"The mask of {path} doesn't exist: {mask_path}")
-            extra["mask"] = path_str(mask_path)
+            extra["mask"] = mask_path
         if extra:
             spec = {"tags": spec, **extra}
 
-        if key in images:
-            raise ValueError(f"Duplicate image path {key}")
-        images[key] = spec
+        if path in images:
+            raise ValueError(f"Duplicate image path {path}")
+        images[path] = spec
 
     for tag, tag_categories in conflicts.items():
         logger.warning(
@@ -102,17 +199,7 @@ def write_manifest(
         )
 
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with dest.open("w", encoding="utf-8", newline="\n") as f:
-        # Note: The same layout as the extension's own `write_manifest`. One image per line: compact, yet still
-        # readable and diffable
-        f.write(f'{{\n"format": "{MANIFEST_FORMAT}",\n"version": {MANIFEST_VERSION},\n')
-        f.write(f'"categories": {json.dumps(dict(sorted(categories.items())), ensure_ascii=False)},\n')
-        f.write('"images": {\n')
-        f.write(",\n".join(
-            f"{json.dumps(key, ensure_ascii=False)}: {json.dumps(spec, ensure_ascii=False)}"
-            for key, spec in images.items()
-        ))
-        f.write("\n}\n}\n")
+    dest.write_text(_render_manifest(categories, images), encoding="utf-8", newline="\n")
 
 
 class _YamlLoader(yaml.SafeLoader):
@@ -133,6 +220,16 @@ _YamlLoader.add_implicit_resolver(
         |\.(?:nan|NaN|NAN))$""", re.X),
     list("-+0123456789."),
 )
+
+
+def read_config(path: pathlib.Path) -> dict[str, typing.Any]:
+    with path.open("r", encoding="utf-8") as f:
+        return yaml.load(f, Loader=_YamlLoader)
+
+
+def write_config(path: pathlib.Path, config: dict[str, typing.Any]) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as f:
+        yaml.safe_dump(config, f, sort_keys=False, allow_unicode=True)
 
 
 def _to_plain(value: typing.Any) -> typing.Any:
@@ -404,6 +501,31 @@ class AITKConcept:
         return result
 
 
+@define(frozen=True)
+class AITKPaths:
+    """
+    The files of a training.
+    """
+
+    config: pathlib.Path
+    manifest: pathlib.Path
+    output: pathlib.Path
+
+    @property
+    def latent_cache(self) -> pathlib.Path:
+        """
+        Made by the extension next to the manifest, if `cache_latents_to_disk` is on.
+        """
+
+        return self.manifest.parent / "_latent_cache"
+
+    @classmethod
+    def in_directory(cls, path: pathlib.Path | str) -> AITKPaths:
+        path = pathlib.Path(path).resolve()
+        # The outputs go into a subdirectory
+        return cls(config=path / "config.yaml", manifest=path / "manifest.json", output=path / "run")
+
+
 @define()
 class AIToolkitConfig(TrainingConfig):
     """
@@ -444,8 +566,7 @@ class AIToolkitConfig(TrainingConfig):
 
     @classmethod
     def _read_config_file(cls, path: pathlib.Path) -> dict[str, typing.Any]:
-        with path.open("r", encoding="utf-8") as f:
-            return yaml.load(f, Loader=_YamlLoader)
+        return read_config(path)
 
     def _apply_model(self, model: TrainedModel, cfg: Config) -> None:
         match model:
@@ -462,12 +583,10 @@ class AIToolkitConfig(TrainingConfig):
         self.steps = desired_steps
 
     def select_directory(self, path: pathlib.Path | str) -> None:
-        path = pathlib.Path(path).resolve()
-
-        self.config_path = path / "config.yaml"
-        self.manifest_path = (path / "manifest.json").as_posix()
-        # The outputs go into a subdirectory named after the job
-        self.output_dir = (path / "run").as_posix()
+        paths = AITKPaths.in_directory(path)
+        self.config_path = paths.config
+        self.manifest_path = paths.manifest.as_posix()
+        self.output_dir = paths.output.as_posix()
 
     def build(self) -> dict[str, typing.Any]:
         """
@@ -542,8 +661,7 @@ class AIToolkitConfig(TrainingConfig):
             )
         if config:
             self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            with self.config_path.open("w", encoding="utf-8", newline="\n") as f:
-                yaml.safe_dump(self.build(), f, sort_keys=False, allow_unicode=True)
+            write_config(self.config_path, self.build())
 
     @config_accessor("config.name")
     def name(self) -> str:
@@ -633,10 +751,16 @@ class AIToolkitConfig(TrainingConfig):
 __all__ = [
     "MANIFEST_FORMAT",
     "MANIFEST_VERSION",
+    "hash_manifest",
+    "hash_legacy_manifest",
+    "move_manifest",
     "write_manifest",
+    "read_config",
+    "write_config",
     "AITKTagPattern",
     "AITKTagPatternLike",
     "AITKTrigger",
     "AITKConcept",
+    "AITKPaths",
     "AIToolkitConfig",
 ]

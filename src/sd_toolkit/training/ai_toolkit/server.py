@@ -3,19 +3,29 @@ Running training jobs in the UI server of ai-toolkit.
 """
 
 import typing
+import copy
 import itertools
 import json
 import pathlib
+import sys
 import time
 
 from attrs import define
 from loguru import logger
-from xxhash import xxh3_128_hexdigest
 
 from sd_toolkit.config import Config
 from sd_toolkit.servers import ServerConfig, ServerError, ServerUnavailableError, LocalServer
-from sd_toolkit.training.ai_toolkit.run import AITKRun
+from sd_toolkit.training.ai_toolkit.run import SUBMITTED_CONFIG_NAME, save_root, AITKRun
 from sd_toolkit.training.config import AIToolkitConfig
+from sd_toolkit.training.config.ai_toolkit import (
+    hash_manifest,
+    hash_legacy_manifest,
+    move_manifest,
+    read_config,
+    write_config,
+    AITKPaths,
+)
+from sd_toolkit.training.loras import check_lora_name, LoraFiles
 
 
 _CHANGED_HINT: typing.Final[str] = (
@@ -64,21 +74,51 @@ _MANIFEST_HASH_KEY: typing.Final[str] = "sdt_manifest_hash"
 
 def _make_job_config(config: AIToolkitConfig) -> dict[str, typing.Any]:
     result = config.build()
-    result[_MANIFEST_HASH_KEY] = xxh3_128_hexdigest(pathlib.Path(config.manifest_path).read_bytes())
+    result[_MANIFEST_HASH_KEY] = hash_manifest(config.manifest_path)
     # In the form it's read back in, to be compared with
     return json.loads(json.dumps(result))
 
 
-def _archive(path: pathlib.Path, *, timeout: float = 90) -> pathlib.Path:
+def _is_changed(previous: dict[str, typing.Any], current: dict[str, typing.Any], manifest_path: str) -> bool:
     """
-    Renames a directory to a free name.
+    :param manifest_path: The manifest of the current config.
     """
 
-    target = next(
-        target for idx in itertools.count(1)
-        if not (target := path.with_name(f"{path.name}_old{idx}")).exists()
-    )
+    if previous == current:
+        return False
+    if previous.get(_MANIFEST_HASH_KEY) == hash_legacy_manifest(manifest_path):
+        # Only the format of the manifest is different
+        previous = previous | {_MANIFEST_HASH_KEY: current[_MANIFEST_HASH_KEY]}
+    return previous != current
+
+
+def _plain_config(job_config: typing.Mapping[str, typing.Any]) -> dict[str, typing.Any]:
+    """
+    The contents of the config file the job config was made from.
+    """
+
+    return {key: value for key, value in job_config.items() if key != _MANIFEST_HASH_KEY}
+
+
+def _relocate_config(
+    job_config: dict[str, typing.Any],
+    name: str,
+    paths: AITKPaths,
+    manifest_hash: str | None,
+) -> dict[str, typing.Any]:
+    result = copy.deepcopy(job_config)
+    result["config"]["name"] = name
+    process = result["config"]["process"][0]
+    process["save_root"] = paths.output.as_posix()
+    process["datasets"][0]["dataset_path"] = paths.manifest.as_posix()
+    if manifest_hash is not None and _MANIFEST_HASH_KEY in result:
+        result[_MANIFEST_HASH_KEY] = manifest_hash
+    return result
+
+
+def _rename_directory(path: pathlib.Path, target: pathlib.Path, *, timeout: float = 90) -> pathlib.Path:
     deadline = time.monotonic() + timeout
+    waiting = False
     while True:
         try:
             return path.rename(target)
@@ -86,16 +126,40 @@ def _archive(path: pathlib.Path, *, timeout: float = 90) -> pathlib.Path:
             # On Windows, it's still used by the job, which takes a while to stop
             if time.monotonic() > deadline:
                 raise
+            if not waiting:
+                logger.info(f"Waiting for {path} to stop being used by other programs")
+                waiting = True
             time.sleep(1)
 
 
-def _save_root(job_config: typing.Mapping[str, typing.Any]) -> pathlib.Path | None:
-    try:
-        root = job_config["config"]["process"][0].get("save_root")
-    except (KeyError, IndexError, AttributeError, TypeError):
-        return None
-    # Note: Relative paths are relative to ai-toolkit
-    return pathlib.Path(root).resolve() if root and pathlib.Path(root).is_absolute() else None
+def _archive(path: pathlib.Path) -> pathlib.Path:
+    """
+    Renames a directory to a free name.
+    """
+
+    return _rename_directory(path, next(
+        target for idx in itertools.count(1)
+        if not (target := path.with_name(f"{path.name}_old{idx}")).exists()
+    ))
+
+
+def _is_link(path: pathlib.Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
+def _make_link(path: pathlib.Path, target: pathlib.Path) -> None:
+    """
+    The same kind of a link to a directory as the ones made by ai-toolkit.
+    """
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "win32":
+        import _winapi
+
+        # Unlike symlinks, they don't need any special privileges
+        _winapi.CreateJunction(str(target), str(path))
+    else:
+        path.symlink_to(target, target_is_directory=True)
 
 
 class AITKJob:
@@ -267,9 +331,123 @@ class AITKServer(LocalServer):
     def _find_job(self, run: AITKRun) -> dict[str, typing.Any] | None:
         # Not by the name, since that can be changed, or be the same for different runs
         for row in self.request("GET", "/api/jobs", params={"job_type": "train"})["jobs"]:
-            if _save_root(json.loads(row["job_config"])) == run.path:
+            if save_root(json.loads(row["job_config"])) == run.path:
                 return row
         return None
+
+    def _archive_run(self, run: AITKRun, paths: AITKPaths, *, name: str | None, job_name: str | None) -> None:
+        """
+        See `AITKRun.archive`. If it fails or is interrupted at any point, it can be called again to finish.
+        """
+
+        # Otherwise, it was interrupted the previous time. The outputs are always moved first
+        fresh = not paths.output.exists()
+        archived = AITKRun(paths.output)
+        config = (run if fresh else archived).submitted_config()
+        if config is None:
+            path = run.path if fresh else archived.path
+            raise FileNotFoundError(f"{path} isn't the outputs of a training launched by the server")
+        if not fresh and save_root(config) != run.path:
+            raise FileExistsError(f"There's another training in {paths.output.parent} already")
+
+        old_name: str = config["config"]["name"]
+        name = name if name is not None else old_name
+        check_lora_name(name)
+        old = AITKPaths(
+            config=run.path.parent / "config.yaml",
+            manifest=pathlib.Path(config["config"]["process"][0]["datasets"][0]["dataset_path"]),
+            output=run.path,
+        )
+
+        self.ensure_running()
+        row = self._find_job(archived)
+        if row is None:
+            row = self._find_job(run)
+            if not fresh and row is not None and json.loads(row["job_config"]) != config:
+                # It's of the next version already
+                row = None
+        if row is not None:
+            if AITKJob._parse_status(row).active:
+                raise RuntimeError("The job is running, stop it first")
+            if job_name is None:
+                job_name = name if row["name"] == old_name else row["name"]
+            if any(
+                other["name"] == job_name and other["id"] != row["id"]
+                for other in self.request("GET", "/api/jobs")["jobs"]
+            ):
+                raise ValueError(
+                    f"ai-toolkit already has another job named {job_name!r}. Pass a different `job_name` (it doesn't "
+                    "affect the name of the LoRA), or delete that job"
+                )
+
+        if fresh:
+            if paths.output.is_relative_to(old.output):
+                raise ValueError(f"Can't move {old.output} into itself")
+            if existing := [str(path) for path in (paths.config, paths.manifest, paths.latent_cache) if path.exists()]:
+                raise FileExistsError(f"There's another training in {paths.output.parent} already: {existing}")
+            paths.output.parent.mkdir(parents=True, exist_ok=True)
+            _rename_directory(old.output, paths.output)
+
+        if name != old_name:
+            # The latter are the ones that were renamed before it was interrupted
+            loras = LoraFiles.from_directory(paths.output, old_name) + LoraFiles.from_directory(paths.output, name)
+            loras.rename(name, old_name=old_name)
+
+        if not paths.manifest.exists():
+            if old.manifest.is_file() and hash_manifest(old.manifest) == config.get(_MANIFEST_HASH_KEY):
+                # Before the manifest, since that's what shows that it's of this training
+                if old.latent_cache.is_dir() and not paths.latent_cache.exists():
+                    _rename_directory(old.latent_cache, paths.latent_cache)
+                move_manifest(old.manifest, paths.manifest)
+            else:
+                logger.warning(f"{old.manifest} isn't what the training was launched with (anymore), so it's left there")
+        manifest_hash = hash_manifest(paths.manifest) if paths.manifest.exists() else None
+
+        def relocate(config: dict[str, typing.Any]) -> dict[str, typing.Any]:
+            return _relocate_config(config, name, paths, manifest_hash)
+
+        # Not moved, since it might have been overwritten
+        write_config(paths.config, _plain_config(relocate(config)))
+        if old.config.is_file() and json.loads(json.dumps(read_config(old.config))) == _plain_config(config):
+            old.config.unlink()
+        if (launched := archived.config()) is not None:
+            write_config(paths.output / "config.yaml", relocate(launched))
+
+        if row is not None:
+            try:
+                self._update_job(row | {"name": job_name}, relocate(json.loads(row["job_config"])))
+                self._relink_job(row["name"], job_name, paths.output)
+            except (ServerError, ValueError, OSError) as e:
+                logger.warning(
+                    f"The training was moved to {paths.output}, but not in ai-toolkit's UI: {type(e).__name__}: {e}. "
+                    "Archive it again to retry"
+                )
+                return
+
+        # Last, since it shows that everything is done
+        path = paths.output / SUBMITTED_CONFIG_NAME
+        tmp = path.with_name(path.name + ".tmp")
+        submitted = json.loads(path.read_text(encoding="utf-8"))
+        tmp.write_text(json.dumps(relocate(submitted), indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+        logger.info(f"Archived the training of {name} to {paths.output}")
+
+    def _relink_job(self, old_name: str, new_name: str, output: pathlib.Path) -> None:
+        """
+        The UI expects the outputs of a job in a directory with its name. If they're elsewhere, ai-toolkit makes a link
+        there when starting the job, so it has to be updated if they're moved afterwards.
+        """
+
+        # Note: The response also contains the access tokens, so it mustn't be logged
+        folder = pathlib.Path(self.request("GET", "/api/settings")["TRAINING_FOLDER"])
+        if not folder.is_absolute():
+            raise ValueError(f"Unknown location of ai-toolkit's training folder, {str(folder)!r}")
+        for link in (folder / old_name, folder / new_name):
+            if _is_link(link):
+                # Only the link itself
+                link.unlink()
+        if folder / new_name != output:
+            _make_link(folder / new_name, output)
 
     def submit(
         self,
@@ -317,7 +495,7 @@ class AITKServer(LocalServer):
         if last_step >= config.steps:
             # Note: It's unknown if the training wasn't launched by the server
             previous = run.submitted_config()
-            changed = previous is not None and previous != job_config
+            changed = previous is not None and _is_changed(previous, job_config, config.manifest_path)
             if not changed or not overwrite:
                 logger.info(f"The training in {run.path} is already completed")
                 if changed:
@@ -331,7 +509,7 @@ class AITKServer(LocalServer):
 
         job = AITKJob(self, run, row["id"], AITKJob._parse_status(row))
         status = job.status
-        changed = json.loads(row["job_config"]) != job_config
+        changed = _is_changed(json.loads(row["job_config"]), job_config, config.manifest_path)
 
         if status.state in ("new", "queued") and changed:
             self._update_job(row, job_config)
@@ -377,16 +555,16 @@ class AITKServer(LocalServer):
         return job
 
     def _update_job(self, row: dict[str, typing.Any], job_config: dict[str, typing.Any]) -> None:
-        self.request("POST", "/api/jobs", json=dict(
-            id=row["id"],
-            name=row["name"],
-            gpu_ids=row["gpu_ids"],
-            job_config=job_config,
-        ))
+        self._save_job(row["name"], row["gpu_ids"], job_config, id=row["id"])
 
     def _create_job(self, name: str, gpu_ids: str, job_config: dict[str, typing.Any]) -> dict[str, typing.Any]:
+        return self._save_job(name, gpu_ids, job_config)
+
+    def _save_job(self, name: str, gpu_ids: str, job_config: dict[str, typing.Any], **kwargs: str) -> dict[str, typing.Any]:
         try:
-            return self.request("POST", "/api/jobs", json=dict(name=name, gpu_ids=gpu_ids, job_config=job_config))
+            return self.request(
+                "POST", "/api/jobs", json=dict(name=name, gpu_ids=gpu_ids, job_config=job_config, **kwargs)
+            )
         except ServerError as e:
             if e.status != 409:
                 raise

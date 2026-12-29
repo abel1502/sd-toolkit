@@ -15,8 +15,16 @@ import yaml
 
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.tags import Tags
+from sd_toolkit.training.config.ai_toolkit import AITKPaths
 from sd_toolkit.training.loras import LoraFiles
+if typing.TYPE_CHECKING:
+    from sd_toolkit.training.ai_toolkit.server import AITKServer
 
+
+SUBMITTED_CONFIG_NAME: typing.Final[str] = ".job_config.json"
+"""
+Where the server writes the config of the job when starting it.
+"""
 
 # `<time in ms>__<step>_<index of the prompt>.<extension>`
 _SAMPLE_NAME: typing.Final[re.Pattern] = re.compile(r"(\d+)__(\d+)_(\d+)\.(?:png|jpe?g|webp)", re.IGNORECASE)
@@ -61,6 +69,19 @@ class AITKSample:
     path: pathlib.Path
     step: int
     prompt_idx: int
+
+
+def save_root(job_config: typing.Mapping[str, typing.Any]) -> pathlib.Path | None:
+    """
+    The output directory in a config, if it's specified there as an absolute path.
+    """
+
+    try:
+        root = job_config["config"]["process"][0].get("save_root")
+    except (KeyError, IndexError, AttributeError, TypeError):
+        return None
+    # Note: Relative paths are relative to ai-toolkit
+    return pathlib.Path(root).resolve() if root and pathlib.Path(root).is_absolute() else None
 
 
 def render_terminal_output(text: str) -> str:
@@ -119,8 +140,8 @@ def render_terminal_output(text: str) -> str:
 @define(frozen=True)
 class AITKRun:
     """
-    The output directory of a training run of ai-toolkit (`AIToolkitConfig.output_dir`). It's only read, so it doesn't
-    matter how the training was launched, or whether it's still in progress.
+    The output directory of a training run of ai-toolkit (`AIToolkitConfig.output_dir`). It's only read (except by
+    `archive`), so it doesn't matter how the training was launched, or whether it's still in progress.
     """
 
     path: pathlib.Path = field(converter=lambda path: pathlib.Path(path).resolve())
@@ -151,13 +172,58 @@ class AITKRun:
         launched by it.
         """
 
-        path = self.path / ".job_config.json"
+        path = self.path / SUBMITTED_CONFIG_NAME
         if not path.is_file():
             return None
         config = json.loads(path.read_text(encoding="utf-8"))
         # Added by the server
         config["config"]["process"][0].pop("sqlite_db_path", None)
         return config
+
+    def archive(
+        self,
+        directory: pathlib.Path | str,
+        *,
+        name: str | None = None,
+        job_name: str | None = None,
+        server: AITKServer | None = None,
+    ) -> AITKRun:
+        """
+        Moves a finished training out of the way of the next version, e.g.
+        `AITKRun("run").archive("no_masks", name="foo_no_masks")`: the outputs, along with the config, the manifest and
+        the latents cache next to them. The result is the same as if it was trained there in the first place, also in
+        ai-toolkit's UI. The copies made by `LoraFiles.deploy` are left as they are.
+
+        It's safe to call it again (e.g. when re-running a notebook), even if there's another training in the original
+        directory by then: if the run was archived already, it's only returned, and the server isn't needed. If it was
+        interrupted halfway, or the UI couldn't be updated, it continues from there.
+
+        If the config or the manifest were overwritten since the training (i.e. they're of the next version), they're
+        left alone, as well as the latents cache.
+
+        :param directory: The same as for `TrainingConfig.select_directory`, on the same drive.
+        :param name: The new name of the LoRA. The checkpoints and their sidecar files are renamed (see
+            `LoraFiles.rename`).
+        :param job_name: The new name of the job in the UI. By default, it's the same as the LoRA's, unless it was given
+            another one, which is kept then.
+        :param server: Defaults to the one from the user configuration.
+        """
+
+        from sd_toolkit.training.ai_toolkit.server import AITKServer
+
+        paths = AITKPaths.in_directory(directory)
+        archived = AITKRun(paths.output)
+        # Note: The path in it is updated last
+        config = archived.submitted_config()
+        if config is not None and save_root(config) == archived.path:
+            if name is not None and (existing := config["config"]["name"]) != name:
+                raise FileExistsError(f"There's another training in {directory} already, {existing!r}")
+            return archived
+
+        if server is None:
+            server = AITKServer()
+        server._archive_run(self, paths, name=name, job_name=job_name)
+        return archived
 
     def samples(self) -> list[AITKSample]:
         """
@@ -254,8 +320,10 @@ _ConfigLoader.add_multi_constructor(
 
 
 __all__ = [
+    "SUBMITTED_CONFIG_NAME",
     "MetricSeries",
     "AITKSample",
+    "save_root",
     "render_terminal_output",
     "AITKRun",
 ]

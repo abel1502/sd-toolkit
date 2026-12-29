@@ -56,6 +56,11 @@ def _suffix_after(stem: str, name: str) -> str | None:
     return match[1] if match is not None else None
 
 
+def check_lora_name(name: str) -> None:
+    if not name or re.search(r'[<>:"/\\|?*]', name):
+        raise ValueError(f"Invalid name: {name!r}")
+
+
 @define(frozen=True)
 class LoraFile:
     """
@@ -337,8 +342,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
         :returns: The renamed files.
         """
 
-        if not new_name or re.search(r'[<>:"/\\|?*]', new_name):
-            raise ValueError(f"Invalid name: {new_name!r}")
+        check_lora_name(new_name)
 
         targets: dict[LoraFile, LoraFile] = {}
         old_names: dict[LoraFile, str] = {}
@@ -515,6 +519,7 @@ def _copy_newer(source: pathlib.Path, target: pathlib.Path, *, overwrite: bool) 
 __all__ = [
     "PREVIEW_SUFFIX",
     "SIDECAR_SUFFIXES",
+    "check_lora_name",
     "LoraFile",
     "LoraPred",
     "LoraFiles",
