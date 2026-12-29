@@ -7,7 +7,6 @@ import typing
 import pathlib
 import base64
 import functools
-import hashlib
 import html
 import io
 import json
@@ -17,29 +16,33 @@ import shutil
 
 from attrs import define, field
 from loguru import logger
-from PIL import Image, PngImagePlugin
+from PIL import Image
 
 from sd_toolkit.config import Config
 from sd_toolkit.image import TaggedImage
 from sd_toolkit.tags import Tags, TagsLike
 from sd_toolkit.training.lora_file import read_safetensors_metadata, write_safetensors_with_metadata, hash_safetensors_data
 from sd_toolkit.training.lora_metadata_files import BaseModel, CIVITAI_INFO_SUFFIX, JSON_SUFFIX, write_metadata_for
+from sd_toolkit.training.lora_previews import (
+    PREVIEW_SUFFIX,
+    FINGERPRINT_KEY,
+    read_png_text,
+    copy_png_renamed,
+    PreviewCache,
+    LoraPreview,
+    LoraPreviews,
+)
 if typing.TYPE_CHECKING:
     from sd_toolkit.training.forge import ForgeServer, ForgeTemplate
+    from sd_toolkit.widgets import PreviewWidget
 
 
-PREVIEW_SUFFIX: typing.Final[str] = ".preview.png"
 _PREVIEW_SUFFIXES: typing.Final[tuple[str, ...]] = tuple(
     f"{prefix}.{ext}" for prefix in (".preview", "") for ext in ("png", "jpg", "jpeg", "webp")
 )
 SIDECAR_SUFFIXES: typing.Final[tuple[str, ...]] = (CIVITAI_INFO_SUFFIX, JSON_SUFFIX, *_PREVIEW_SUFFIXES)
 """
 What follows the stem of the LoRA in the names of the files that belong to it.
-"""
-
-_FINGERPRINT_KEY: typing.Final[str] = "sd_toolkit_preview"
-"""
-The PNG text chunk of the generated previews that identifies what they were generated from.
 """
 
 
@@ -50,23 +53,6 @@ def _suffix_after(stem: str, name: str) -> str | None:
 
     match = re.fullmatch(rf"{re.escape(name)}((?:[\W_].*)?)", stem)
     return match[1] if match is not None else None
-
-
-def _write_png_text(path: pathlib.Path, image: Image.Image, text: typing.Mapping[str, str]) -> None:
-    info = PngImagePlugin.PngInfo()
-    for key, value in text.items():
-        info.add_text(key, value)
-
-    tmp = path.with_name(path.name + ".tmp")
-    image.save(tmp, "PNG", pnginfo=info)
-    tmp.replace(path)
-
-
-def _read_png_text(path: pathlib.Path) -> dict[str, str]:
-    with Image.open(path) as image:
-        # Note: The text chunks may be after the pixels
-        image.load()
-        return {key: value for key, value in image.info.items() if isinstance(value, str)}
 
 
 @define(frozen=True)
@@ -155,7 +141,7 @@ class LoraFile:
         """
 
         path = self.sidecar(PREVIEW_SUFFIX)
-        return _read_png_text(path).get(_FINGERPRINT_KEY) if path.is_file() else None
+        return read_png_text(path).get(FINGERPRINT_KEY) if path.is_file() else None
 
     def _thumbnail(self, size: int) -> str | None:
         path = self.preview_path
@@ -237,6 +223,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
         :param steps: The steps to keep. Each must be present.
         :param previews: Keep the ones these previews are of, e.g. `SelectionWidget(loras.previews(), ...).selected()`.
+            For the previews that weren't placed next to the files, see `LoraPreviews.select`.
         """
 
         result = list(self._files)
@@ -264,63 +251,85 @@ class LoraFiles(typing.Sequence[LoraFile]):
 
     def generate_previews(
         self,
-        template: ForgeTemplate,
+        templates: ForgeTemplate | typing.Iterable[ForgeTemplate],
         *,
         forge: ForgeServer | None = None,
-        overwrite: bool = False,
-        progressbar: typing.Callable[[list[LoraFile]], typing.Iterable[LoraFile]] = lambda x: x,
-    ) -> LoraFiles:
+        cache_dir: pathlib.Path | str = ".lora_previews",
+        regenerate: bool = False,
+        progressbar: typing.Callable[[list[LoraPreview]], typing.Iterable[LoraPreview]] = lambda x: x,
+    ) -> LoraPreviews:
         """
-        Generates a preview (`<name>.preview.png`) for each checkpoint in Forge. The LoRAs don't have to be deployed
-        there (see `ForgeServer.with_loras`).
+        Generates a preview with each checkpoint in Forge from each of the templates. The LoRAs don't have to be
+        deployed there (see `ForgeServer.with_loras`).
 
-        The previews that were already generated from the same template and the same weights are skipped, and the ones
-        generated from others are replaced.
+        The previews are only saved in the cache, and the ones already generated from the same template and the same
+        weights are taken from it. To put them next to the files, use `LoraPreviews.place`.
 
-        :param template: What to generate, usually `ForgeTemplate.from_image`.
+        :param templates: What to generate, usually `ForgeTemplate.from_image`. One or several.
         :param forge: Defaults to the one from the user configuration.
-        :param overwrite: Also replace the previews that weren't made by this method.
-        :param progressbar: Wraps the list of the checkpoints to generate the previews for (e.g. `tqdm`).
+        :param cache_dir: Where the previews are saved. By default, a directory in the current one. It's never cleaned
+            up automatically, but it's safe to delete.
+        :param regenerate: Don't use the cached previews. E.g. if something that isn't in the template has changed,
+            like the model chosen in Forge.
+        :param progressbar: Wraps the list of the previews to generate (e.g. `tqdm`).
         """
 
-        fingerprints: dict[LoraFile, str] = {}
-        for lora in self:
-            fingerprint = hashlib.sha256(f"{template.fingerprint()}|{lora.weights_hash}".encode()).hexdigest()
-            if lora.preview_path is not None and not overwrite:
-                existing = lora.preview_fingerprint()
-                if existing is None:
-                    logger.warning(f"{lora.name} already has a preview from elsewhere, pass overwrite=True to replace it")
-                    continue
-                if existing == fingerprint:
-                    continue
-            fingerprints[lora] = fingerprint
+        from sd_toolkit.training.forge import ForgeServer, ForgeTemplate
 
-        if not fingerprints:
-            return self
+        # Copied, since they can be changed later
+        templates = [
+            template.clone() for template in ([templates] if isinstance(templates, ForgeTemplate) else templates)
+        ]
+        cache = PreviewCache(cache_dir)
+
+        previews = LoraPreviews(dict.fromkeys(
+            LoraPreview.in_cache(cache, lora, template)
+            for template in templates for lora in self
+        ))
+
+        # By the fingerprint, so that nothing is generated twice
+        todo: dict[str, LoraPreview] = {}
+        # Grouped by the LoRA, since loading it takes a while
+        for lora in self:
+            for preview in previews.select(loras=[lora]):
+                if regenerate or not cache.fetch(preview.fingerprint, lora.name):
+                    todo.setdefault(preview.fingerprint, preview)
+        if not todo:
+            return previews
 
         if forge is None:
-            from sd_toolkit.training.forge import ForgeServer
-
             forge = ForgeServer()
 
-        todo = list(fingerprints)
-        with forge.with_loras(todo):
-            for lora in progressbar(todo):
-                image, infotext = forge.generate(template, lora=lora.name)
-                _write_png_text(lora.sidecar(PREVIEW_SUFFIX), image, {
-                    "parameters": infotext,
-                    _FINGERPRINT_KEY: fingerprints[lora],
-                })
-                logger.info(f"Generated a preview of {lora.name}")
-        return self
+        with forge.with_loras(dict.fromkeys(preview.lora for preview in todo.values())):
+            for preview in progressbar(list(todo.values())):
+                image, infotext = forge.generate(preview.template, lora=preview.lora.name)
+                cache.write(preview.fingerprint, preview.lora.name, image, infotext)
+                logger.info(f"Generated a preview of {preview.lora.name}")
+
+        # The same weights may be there under several names
+        for preview in previews:
+            cache.fetch(preview.fingerprint, preview.lora.name)
+        return previews
 
     def previews(self) -> list[TaggedImage]:
         """
-        The existing previews, e.g. for comparing them in a `PreviewWidget`, or choosing the best checkpoints in a
-        `SelectionWidget` (see `select`).
+        The existing previews next to the files, e.g. for choosing the best checkpoints in a `SelectionWidget` (see
+        `select`). For the ones that were only generated, see `LoraPreviews.images`.
         """
 
         return [TaggedImage(path, Tags()) for lora in self if (path := lora.preview_path) is not None]
+
+    def preview(self, *, grid: bool = False) -> PreviewWidget:
+        """
+        Shows the existing previews next to the files. For the ones that were only generated, see
+        `LoraPreviews.preview`.
+
+        :param grid: Whether to start in the grid view.
+        """
+
+        from sd_toolkit.widgets import PreviewWidget
+
+        return PreviewWidget(self.previews(), grid=grid)
 
     def rename(self, new_name: str, *, old_name: str | None = None) -> LoraFiles:
         """
@@ -396,20 +405,7 @@ class LoraFiles(typing.Sequence[LoraFile]):
             path = lora.sidecar(suffix)
             if not suffix.endswith(".png") or not path.is_file() or old_stem == lora.name:
                 continue
-            text = _read_png_text(path)
-            # In the prompt (`<lora:name:1>`) and in the hashes (`Lora hashes: "name: 0123456789ab"`)
-            new_text = {
-                key: re.sub(
-                    rf"(?<=<lora:){re.escape(old_stem)}(?=[:>])|(?<![\w-]){re.escape(old_stem)}(?=: [0-9a-f]{{10,}})",
-                    lambda _: lora.name,
-                    value,
-                )
-                for key, value in text.items()
-            }
-            if new_text != text:
-                with Image.open(path) as image:
-                    image.load()
-                    _write_png_text(path, image, new_text)
+            copy_png_renamed(path, path, old_stem, lora.name)
 
     def deploy(
         self,

@@ -472,16 +472,12 @@ class Dataset(typing.Sequence[TaggedImage]):
             if image.is_animated():
                 continue
             
-            width, height = image.size()
-            scale = 1.0
-            if max_side is not None:
-                scale = min(scale, max_side / max(width, height))
-            if max_pixels is not None:
-                scale = min(scale, math.sqrt(max_pixels / (width * height)))
-            if scale >= 1:
+            old_size = image.size()
+            new_size = media.downscaled_size(old_size, max_side=max_side, max_pixels=max_pixels)
+            if new_size == old_size:
                 continue
             
-            resized = self.resize(image, (max(1, int(width * scale)), max(1, int(height * scale))), resample=resample, origin=origin)
+            resized = self.resize(image, new_size, resample=resample, origin=origin)
             if inherit:
                 resized.inherit_tags(self, image)
                 self.inherit_masks_of(resized, image)

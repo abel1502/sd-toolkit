@@ -8,6 +8,7 @@ import pathlib
 import re
 import io
 import json
+import math
 import zipfile
 import functools
 import fractions
@@ -387,6 +388,31 @@ def media_size(path: pathlib.Path) -> tuple[int, int]:
                 return opened.size
 
 
+def downscaled_size(
+    size: tuple[int, int],
+    *,
+    max_side: int | None = None,
+    max_pixels: int | None = None,
+) -> tuple[int, int]:
+    """
+    The size to downscale an image to so that it fits the limits, keeping the aspect ratio. The same if it already does.
+    
+    :param max_side: The maximum width and height.
+    :param max_pixels: The maximum width × height.
+    """
+    
+    width, height = size
+    scale = 1.0
+    if max_side is not None:
+        scale = min(scale, max_side / max(width, height))
+    if max_pixels is not None:
+        scale = min(scale, math.sqrt(max_pixels / (width * height)))
+    if scale >= 1:
+        return size
+    # Note: Don't change the rounding, the resized copies in the datasets are identified by their size
+    return max(1, int(width * scale)), max(1, int(height * scale))
+
+
 def duration(path: pathlib.Path) -> float:
     """
     The duration of the file in seconds (0 for still images).
@@ -440,6 +466,7 @@ __all__ = [
     "frame_times",
     "read_frame",
     "media_size",
+    "downscaled_size",
     "duration",
     "is_animated",
 ]

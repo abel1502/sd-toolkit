@@ -1,15 +1,17 @@
 import json
 import os
 import pathlib
+import typing
 
 import pytest
 from PIL import Image
 
 from sd_toolkit.config import Config
-from sd_toolkit.training import LoraFiles, ForgeServer, ForgeTemplate
+from sd_toolkit.training import LoraFiles, LoraPreview, LoraPreviews, ForgeServer, ForgeTemplate
 from sd_toolkit.training.lora_metadata_files import make_metadata
+from sd_toolkit.training.lora_previews import PreviewCache
 
-from tests.conftest import make_image
+from tests.conftest import make_image, same_pixels
 from tests.training_fixtures import FakeForge, make_lora
 
 
@@ -144,37 +146,175 @@ def test_deploy(run_dir: pathlib.Path, tmp_path: pathlib.Path) -> None:
 def test_generate_previews(run_dir: pathlib.Path, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
     lora_dir = tmp_path / "forge"
     fake = FakeForge(lora_dir=lora_dir)
+    # Not the user's one, which overrides this
+    monkeypatch.setattr(Config, "_cached_config", Config())
     monkeypatch.setattr(Config, "forge_staging_dir", lora_dir / "staging")
+    monkeypatch.chdir(tmp_path)
     template = ForgeTemplate("a prompt <lora:{lora}:0.8>", parameters="Steps: 5, Sampler: Euler, Seed: 1")
+    other_template = ForgeTemplate("another <lora:{lora}:1>", parameters="Steps: 5, Sampler: Euler, Seed: 1")
     loras = LoraFiles.from_directory(run_dir)
-    make_image(run_dir / "foo_000000500.png")
+    before = _names(run_dir)
 
     with fake.serve() as config:
         forge = ForgeServer(config)
-        loras.generate_previews(template, forge=forge)
-        # Made by hand, so it's kept
-        assert len(fake.payloads) == 2
+        previews = loras.generate_previews(template, forge=forge)
+        assert len(fake.payloads) == 3
         assert not any(lora_dir.rglob("*.safetensors"))
-
-        with Image.open(run_dir / "foo_000001000.preview.png") as image:
+        assert _names(run_dir) == before
+        assert [preview.path.stem for preview in previews] == [lora.name for lora in loras]
+        assert all(preview.path.is_relative_to(tmp_path / ".lora_previews") for preview in previews)
+        with Image.open(previews[1].path) as image:
             assert image.info["parameters"].startswith("a prompt <lora:foo_000001000:0.8>\n")
-        assert len(loras.previews()) == 3
-        assert "foo_000001000" in loras._repr_html_()
 
-        # Renaming doesn't make them outdated
-        loras = loras.rename("bar")
-        with Image.open(run_dir / "bar.preview.png") as image:
+        # Only the missing ones are generated, and only once
+        both = loras.generate_previews([template, other_template, template], forge=forge)
+        assert len(fake.payloads) == 6
+        assert len(both) == 6 and both.select(prompts=[0]) == previews
+        assert both == previews + loras.generate_previews(other_template, forge=forge)
+
+        # The name doesn't matter, but it's updated
+        renamed = loras.rename("bar")
+        previews = renamed.generate_previews(template, forge=forge)
+        assert len(fake.payloads) == 6
+        with Image.open(previews[2].path) as image:
             assert "<lora:bar:0.8>" in image.info["parameters"] and '"bar: 0123456789ab"' in image.info["parameters"]
-        loras.generate_previews(template, forge=forge)
-        assert len(fake.payloads) == 2
+        with pytest.raises(FileNotFoundError, match="renamed"):
+            both.select(prompts=[0]).place()
 
-        # But a different template or different weights do
+        # A different template or different weights do
         make_lora(run_dir / "bar.safetensors", "bar", 1500, data=b"\1" * 8)
         LoraFiles.from_directory(run_dir).generate_previews(template, forge=forge)
-        assert len(fake.payloads) == 3
+        assert len(fake.payloads) == 7
         template.options["seed"] = 5
-        LoraFiles.from_directory(run_dir).generate_previews(template, forge=forge, overwrite=True)
-        assert len(fake.payloads) == 6
+        assert "seed" not in previews[0].template.options
+        loras = LoraFiles.from_directory(run_dir)
+        loras.generate_previews(template, forge=forge)
+        assert len(fake.payloads) == 10
+
+        old = loras.generate_previews(template, forge=forge)[0].path.read_bytes()
+        assert loras.generate_previews(template, forge=forge, regenerate=True)[0].path.read_bytes() != old
+        assert len(fake.payloads) == 13
+
+
+@pytest.fixture
+def previews(run_dir: pathlib.Path, tmp_path: pathlib.Path) -> LoraPreviews:
+    """
+    Of 3 LoRAs and 2 prompts, with images of different sizes.
+    """
+
+    cache = PreviewCache(tmp_path / "cache")
+    result: list[LoraPreview] = []
+    for row, size in enumerate([(40, 60), (60, 30)]):
+        for column, lora in enumerate(LoraFiles.from_directory(run_dir)):
+            preview = LoraPreview.in_cache(cache, lora, ForgeTemplate(f"prompt {row} <lora:{{lora}}:1>"))
+            cache.write(preview.fingerprint, lora.name, Image.new("RGB", size, (50 * column, 100 * row, 200)), "")
+            result.append(preview)
+    return LoraPreviews(result)
+
+
+def test_place_previews(run_dir: pathlib.Path, previews: LoraPreviews) -> None:
+    make_image(run_dir / "foo_000000500.png")
+    with pytest.raises(ValueError, match="several"):
+        previews.place()
+
+    loras = previews.select(prompts=[1]).place()
+    path = run_dir / "foo.preview.png"
+    assert path.read_bytes() == previews[5].path.read_bytes()
+    assert len(loras.previews()) == 3 and "foo_000001000" in loras._repr_html_()
+    # Made by hand, so it's kept
+    assert loras[0].preview_path == run_dir / "foo_000000500.png"
+
+    # Not touched if it's the same
+    os.utime(path, (1, 1))
+    previews.select(prompts=[1]).place(overwrite=True)
+    assert path.stat().st_mtime == 1
+    assert loras[0].preview_path == run_dir / "foo_000000500.preview.png"
+    # Chosen one by one
+    chosen = previews.select(images=[previews.images()[2]])
+    assert chosen.place() == chosen.loras == loras[2:]
+    assert path.read_bytes() == previews[2].path.read_bytes()
+
+
+def test_preview_grid(previews: LoraPreviews, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    grid = previews.grid()
+    # The gaps are of 8 pixels
+    assert grid.size == (8 + 3 * (60 + 8), 8 + 60 + 8 + 30 + 8)
+    for idx in range(6):
+        row, column = divmod(idx, 3)
+        assert grid.getpixel((38 + column * 68, (38, 91)[row])) == (50 * column, 100 * row, 200)
+
+    # The results of several generations, not all of the combinations
+    combined = previews.select(prompts=[1], loras=previews.loras[:1]) + previews[:2]
+    assert [preview.path for preview in combined] == [previews[3].path, previews[0].path, previews[1].path]
+    grid = combined.grid()
+    assert grid.size == (8 + 2 * 68, 114)
+    assert grid.getpixel((38 + 68, 23)) == (255, 255, 255)
+
+    path = tmp_path / "exported" / "grid.webp"
+    previews.save_grid(path)
+    previews[:3].save_grid(path)
+    with Image.open(path) as image:
+        assert image.format == "WEBP" and image.size == (8 + 3 * (40 + 8), 76)
+    monkeypatch.setattr("sd_toolkit.training.lora_previews._WEBP_MAX_SIDE", 100)
+    with pytest.raises(ValueError, match="only supports"):
+        previews.save_grid(path)
+    previews.save_grid(path, max_side=100)
+    with Image.open(path) as image:
+        assert max(image.size) == 100
+
+    # Regardless of the format, and only if it's larger
+    path = path.with_suffix(".png")
+    for limits, size in [
+        (dict(max_side=106), (106, 57)),
+        (dict(max_pixels=212 * 114 // 4), (106, 57)),
+        (dict(max_side=106, max_pixels=10**6), (106, 57)),
+        (dict(max_side=212, max_pixels=212 * 114), (212, 114)),
+    ]:
+        previews.save_grid(path, **limits)
+        with Image.open(path) as image:
+            assert image.size == size
+
+    with pytest.raises(ValueError, match="no previews"):
+        previews[:0].grid()
+
+
+def test_grid_captions(previews: LoraPreviews) -> None:
+    plain = previews.grid()
+
+    def added(**kwargs: typing.Any) -> tuple[int, int]:
+        grid = previews.grid(**kwargs)
+        # The images are intact, only moved
+        size = (grid.width - plain.width, grid.height - plain.height)
+        assert same_pixels(grid.crop((size[0] + 8, size[1] + 8, grid.width, grid.height)), plain.crop((8, 8, *plain.size)))
+        return size
+
+    for columns in (True, lambda lora: f"step {lora.step}"):
+        width, height = added(column_captions=columns)
+        assert width == 0 and height > 0
+
+    width, height = added(row_captions=["a", "b"])
+    assert width > 0 and height == 0
+    for rows in ({1: "b"}, lambda idx: "b" if idx == 1 else None):
+        assert added(row_captions=rows)[0] > 0
+    assert added(row_captions={}) == added(column_captions=lambda lora: "") == (0, 0)
+    assert min(added(column_captions=True, row_captions=["a", "b"])) > 0
+
+    with pytest.raises(ValueError, match="1 row captions for 2"):
+        previews.grid(row_captions=["a"])
+    with pytest.raises(ValueError, match="no prompts"):
+        previews.grid(row_captions={2: "c"})
+
+
+def test_preview_widget(previews: LoraPreviews) -> None:
+    widget = previews.preview(grid=True)
+    assert widget.grid and widget.image_count == 6
+    widget.go_to(4)
+    info = {item.key: item.value for item in widget.image_info}
+    assert info["LoRA"] == "foo_000001000" and info["Step"] == "1000"
+    assert info["Prompt"] == "prompt 1 <lora:{lora}:1>"
+
+    previews[:3].place()
+    assert previews.loras.preview().image_count == 3
 
 
 def test_forge_loras(run_dir: pathlib.Path, tmp_path: pathlib.Path) -> None:
