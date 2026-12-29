@@ -187,7 +187,7 @@ def _read_thumbnail(path: pathlib.Path, key: str, thumbnail: int) -> tuple[str, 
 @cachetools.cached(
     cache=cachetools.LRUCache(maxsize=256 << 20, getsizeof=lambda value: len(value[1])),
 )
-def _read_image(
+def read_image(
     path: pathlib.Path,
     key: str,
     thumbnail: int | None,
@@ -632,7 +632,7 @@ class ImageViewerWidget(BaseWidget):
             raise FileNotFoundError(f"{path} does not exist")
         
         deferred = self._deferred_video(path) if msg.thumbnail is None and not msg.full else None
-        mime_type, data = _read_image(path, key, msg.thumbnail, poster=deferred is not None, compatible=msg.compatible)
+        mime_type, data = read_image(path, key, msg.thumbnail, poster=deferred is not None, compatible=msg.compatible)
         
         return GetImageResponse(key=key, mime=mime_type, deferred=deferred), [data]
     
@@ -660,6 +660,9 @@ __all__ = [
     "InfoItem",
     "MarkStyle",
     "TagDisplay",
+    "GetImageRequest",
+    "GetImageResponse",
     "image_key",
+    "read_image",
     "ImageViewerWidget",
 ]

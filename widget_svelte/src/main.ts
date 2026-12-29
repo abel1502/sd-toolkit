@@ -9,6 +9,7 @@ import ImageEditWidget from "./ImageEditWidget.svelte";
 import CropWidget from "./CropWidget.svelte";
 import FrameExtractWidget from "./FrameExtractWidget.svelte";
 import TagCorrectionWidget from "./TagCorrectionWidget.svelte";
+import AITKTrainingWidget from "./AITKTrainingWidget.svelte";
 import "./app.css";
 
 export default defineWidget({
@@ -22,4 +23,5 @@ export default defineWidget({
   crop: CropWidget,
   frames: FrameExtractWidget,
   tag_correction: TagCorrectionWidget,
+  aitk_training: AITKTrainingWidget,
 });

@@ -471,7 +471,8 @@ class AIToolkitConfig(TrainingConfig):
 
     def build(self) -> dict[str, typing.Any]:
         """
-        The contents of the config file: `raw` with the protected tags and the sample prompts filled in.
+        The contents of the config file: `raw` with the protected tags and the sample prompts filled in. Unless the
+        preset says otherwise, the loss log is turned on (see `AITKRun.metrics`).
         """
 
         result = copy.deepcopy(self.raw)
@@ -479,6 +480,11 @@ class AIToolkitConfig(TrainingConfig):
             result["config.process[0].sdt.concepts"] = self._concepts_config()
         result["config.process[0].datasets[0].sdt.protected_tags"] = [_tag_pattern(tag) for tag in self.protected_tags]
         result["config.process[0].sample.samples"] = [_sample_item(prompt) for prompt in self.sample_prompts]
+        logging = {"log_every": 1, "use_ui_logger": True} | (result.get("config.process[0].logging") or {})
+        if logging.get("use_wandb"):
+            # Only one of them is used, and this one has priority
+            logging["use_ui_logger"] = False
+        result["config.process[0].logging"] = logging
         return _to_plain(result)
 
     def _mask_selector(self) -> typing.Callable[[Mask], bool] | None:

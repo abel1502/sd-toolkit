@@ -33,7 +33,7 @@
 </script>
 
 <div
-  class={["grid place-items-center bg-gray-100 rounded-md border border-gray-300 overflow-hidden", extraClass]}
+  class={["grid grid-rows-[minmax(0,1fr)] grid-cols-[minmax(0,1fr)] place-items-center bg-gray-100 rounded-md border border-gray-300 overflow-hidden", extraClass]}
   style:width="{size}px"
   style:height="{size}px"
 >

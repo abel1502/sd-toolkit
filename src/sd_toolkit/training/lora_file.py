@@ -10,6 +10,7 @@ import collections
 from collections.abc import Iterable
 
 import attrs
+from xxhash import xxh3_128
 
 
 # Header layout: an u64 little-endian header size, followed by the JSON header, followed by the tensor data.
@@ -64,6 +65,21 @@ def write_safetensors_with_metadata(
             raise
 
     tmp.replace(dst)
+
+
+def hash_safetensors_data(path: pathlib.Path | str) -> str:
+    """
+    A hash of the tensor data of a `.safetensors` file, which doesn't depend on its metadata.
+    """
+
+    result = xxh3_128()
+    with pathlib.Path(path).open("rb") as f:
+        header = _read_header(f)
+        header.pop(_METADATA_KEY, None)
+        result.update(json.dumps(header, sort_keys=True).encode("utf-8"))
+        while chunk := f.read(16 * 1024 * 1024):
+            result.update(chunk)
+    return result.hexdigest()
 
 
 class PatternMode(enum.StrEnum):
@@ -324,6 +340,7 @@ def prune_tags_in_file(
 __all__ = [
     "read_safetensors_metadata",
     "write_safetensors_with_metadata",
+    "hash_safetensors_data",
     "PatternMode",
     "TagFilter",
     "PrunedDirectory",

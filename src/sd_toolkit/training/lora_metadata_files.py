@@ -1,12 +1,11 @@
 import typing
 import pathlib
 import re
-import enum
 import json
 
 from loguru import logger
 
-from sd_toolkit.tags import Tags, TagsLike
+from sd_toolkit.tags import Tag, Tags, TagsLike
 
 
 MODEL_SUFFIXES = re.compile(r"\.safetensors|\.pt|\.ckpt")
@@ -15,48 +14,87 @@ MODEL_SUFFIXES = re.compile(r"\.safetensors|\.pt|\.ckpt")
 type BaseModel = typing.Literal["sd", "sdxl", "anima", "Unknown"] | str
 
 
+CIVITAI_INFO_SUFFIX: typing.Final[str] = ".civitai.info"
+JSON_SUFFIX: typing.Final[str] = ".json"
+
+
+def _split_triggers(triggers: TagsLike) -> list[str]:
+    # Note: The order matters (e.g. the main trigger goes first), but `Tags` are always sorted
+    if isinstance(triggers, str) and not re.search(r"::|{|}", triggers):
+        return list(dict.fromkeys(filter(None, map(str.strip, triggers.split(",")))))
+    if isinstance(triggers, (str, dict, Tag, Tags)):
+        return [tag.tag for tag in Tags.cast(triggers)]
+    return [tag if isinstance(tag, str) else Tag.cast(tag).tag for tag in triggers]
+
+
+def make_metadata(name: str, triggers: TagsLike, base_model: BaseModel) -> dict[str, dict[str, typing.Any]]:
+    """
+    The contents of the metadata files of a LoRA, by their suffixes.
+    
+    :param triggers: The order is kept, unless they're given as `Tags`. The strings of a list are kept whole, so each
+        may consist of several tags.
+    """
+
+    words = _split_triggers(triggers)
+
+    return {
+        CIVITAI_INFO_SUFFIX: dict(
+            name=name,
+            trainedWords=words,
+            baseModel=base_model,
+            abel_generated=True,
+        ),
+        JSON_SUFFIX: {
+            "description": "",
+            # Must be one of Forge's presets for its filter to work
+            "sd version": "xl" if base_model == "sdxl" else base_model,
+            "activation text": ", ".join(word.strip().rstrip(",") for word in words),
+            "preferred weight": 0,
+            "notes": ""
+        },
+    }
+
+
 def write_metadata_for(
     lora_path: pathlib.Path | str,
     triggers: TagsLike,
     base_model: BaseModel,
     overwrite: bool = False,
-) -> None:
+) -> bool:
+    """
+    Writes the `.civitai.info` and `.json` files of a LoRA (see `make_metadata`).
+    
+    :param overwrite: Replace the existing files that are different. Otherwise, they're left alone with a warning.
+    :returns: Whether both files are up to date now.
+    """
+    
     if isinstance(lora_path, str):
         lora_path = pathlib.Path(lora_path)
     
     if not MODEL_SUFFIXES.fullmatch(lora_path.suffix):
         raise ValueError(f"LoRA file has unknown suffix: {lora_path}")
     
-    triggers = Tags(triggers)
+    up_to_date = True
+    for suffix, contents in make_metadata(lora_path.stem, triggers, base_model).items():
+        path = lora_path.with_suffix(suffix)
+        
+        if path.exists():
+            try:
+                if json.loads(path.read_text(encoding="utf-8")) == contents:
+                    continue
+            except ValueError:
+                pass
+            
+            if not overwrite:
+                logger.warning(f"{path} already exists with different contents, and overwrite is not specified")
+                up_to_date = False
+                continue
+            logger.info(f"{path} already exists, overwriting")
+        
+        with path.open("w", encoding="utf-8") as f:
+            json.dump(contents, f, indent=4)
     
-    civ_info_path = lora_path.with_suffix(".civitai.info")
-    json_path = lora_path.with_suffix(".json")
-    
-    if not overwrite and (civ_info_path.exists() or json_path.exists()):
-        raise FileExistsError(f"{civ_info_path} or {json_path} already exist and overwrite is not specified")
-    
-    if civ_info_path.exists():
-        logger.info(f"{civ_info_path} already exists, overwriting")
-
-    with civ_info_path.open("w", encoding="utf-8") as f:
-        json.dump(dict(
-            name=lora_path.stem,
-            trainedWords=[x.tag for x in triggers],
-            baseModel=base_model,
-            abel_generated=True,
-        ), f, indent=4)
-    
-    if json_path.exists():
-        logger.info(f"{json_path} already exists, overwriting")
-    
-    with json_path.open("w", encoding="utf-8") as f:
-        json.dump({
-            "description": "",
-            "sd version": base_model,
-            "activation text": triggers.to_plain(trailing_comma=False),
-            "preferred weight": 0,
-            "notes": ""
-        }, f, indent=4)
+    return up_to_date
 
 
 def write_metadata_for_all(
@@ -78,17 +116,16 @@ def write_metadata_for_all(
         if not pred(lora_path):
             continue
         
-        try:
-            write_metadata_for(lora_path, triggers, base_model, overwrite=overwrite)
-        except FileExistsError as e:
-            logger.warning(e.args[0])
-            continue
-        processed += 1
+        if write_metadata_for(lora_path, triggers, base_model, overwrite=overwrite):
+            processed += 1
     
     return processed
 
 
 __all__ = [
+    "CIVITAI_INFO_SUFFIX",
+    "JSON_SUFFIX",
+    "make_metadata",
     "write_metadata_for",
     "write_metadata_for_all",
 ]

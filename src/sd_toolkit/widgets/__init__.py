@@ -10,6 +10,7 @@ from .image_edit import ImageEditWidget
 from .crop import CropSize, CropWidget
 from .frames import FrameExtractWidget
 from .tag_correction import SortMode, TagCorrectionWidget
+from .aitk_training import AITKTrainingWidget
 
 __all__ = [
     "ImageViewerWidget",
@@ -29,4 +30,5 @@ __all__ = [
     "FrameExtractWidget",
     "SortMode",
     "TagCorrectionWidget",
+    "AITKTrainingWidget",
 ]

@@ -9,6 +9,7 @@ import platformdirs
 from loguru import logger
 from PIL import Image
 
+from sd_toolkit.servers import ServerConfig
 if typing.TYPE_CHECKING:
     from sd_toolkit.tag_database import DanbooruTagDatabase
     from sd_toolkit.training import Prompt, TrainedModel, LoraType
@@ -143,6 +144,43 @@ class Config:
             cfg_scale=4.0,
         )
     
+    @property
+    def ai_toolkit_server(self) -> ServerConfig:
+        """
+        The UI server of ai-toolkit, used by `AITKServer` to run the training jobs, e.g.
+        `ServerConfig("http://127.0.0.1:8675")`. See `ServerConfig` for how to have it started automatically. If it's
+        protected with `AI_TOOLKIT_AUTH`, that's the `auth`.
+        """
+
+        self._fail()
+
+    @property
+    def forge_server(self) -> ServerConfig:
+        """
+        The Forge (or a compatible) web UI, used by `ForgeServer` to generate the previews of LoRAs. It must be started
+        with `--api`, on the same machine. E.g. `ServerConfig("http://127.0.0.1:7860")`.
+        """
+
+        self._fail()
+
+    @property
+    def forge_staging_dir(self) -> pathlib.Path:
+        """
+        Where the LoRAs that Forge can't see are temporarily put to generate their previews. It must be one of the
+        directories Forge looks for LoRAs in, or inside of one (more can be added with its `--lora-dirs` argument).
+        Preferably on the same drive as the trainings, since then the files don't have to be copied.
+        """
+
+        self._fail()
+
+    @property
+    def lora_deploy_dir(self) -> pathlib.Path:
+        """
+        Where `LoraFiles.deploy` copies the LoRAs when no directory is given.
+        """
+
+        self._fail()
+
     @property
     def lora_prune_tags_filter(self) -> TagFilter:
         """

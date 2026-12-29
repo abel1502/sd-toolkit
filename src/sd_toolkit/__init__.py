@@ -41,6 +41,7 @@ if typing.TYPE_CHECKING:
         CropWidget,
         FrameExtractWidget,
         TagCorrectionWidget,
+        AITKTrainingWidget,
     )
     from sd_toolkit.features import Feature, FileHash, PixelHash, PerceptualHash, PhotoDNAHash, FeatureStore
     from sd_toolkit.embeddings import TimmEmbedding
@@ -82,6 +83,7 @@ _LAZY_MODULES: dict[str, tuple[str, ...]] = {
         "CropWidget",
         "FrameExtractWidget",
         "TagCorrectionWidget",
+        "AITKTrainingWidget",
     ),
     "sd_toolkit.features": (
         "Feature",
@@ -190,6 +192,7 @@ __all__ = [
     "CropWidget",
     "FrameExtractWidget",
     "TagCorrectionWidget",
+    "AITKTrainingWidget",
     "BaseGalleryDLPost",
     "BaraagPost",
     "DanbooruPost",

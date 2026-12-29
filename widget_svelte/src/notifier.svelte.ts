@@ -9,7 +9,8 @@ export interface Notice {
  * A short-lived status message shown over the image (e.g. why an action failed).
  */
 export class Notifier {
-  current: Notice | null = $state(null);
+  // Raw, since it's compared by identity
+  current: Notice | null = $state.raw(null);
 
   #timeout: ReturnType<typeof setTimeout> | undefined;
 

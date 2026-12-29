@@ -87,14 +87,21 @@ export function sendMessage(model: AnyModel<any>, type: string, content: Record<
 
 /**
  * Invokes a Python command (see `command` in `widgets/base.py`), turning error responses into exceptions.
+ *
+ * @param timeoutMs How long to wait for the response. Defaults to anywidget's own timeout (3 seconds). Note that the
+ *   command is still executed after a timeout, once the kernel gets to it.
  */
 export async function invoke<T>(
   experimental: Experimental,
   name: string,
   msg: any,
   buffers: DataView[] = [],
+  { timeoutMs }: { timeoutMs?: number } = {},
 ): Promise<[T, DataView[]]> {
-  const [response, responseBuffers] = await experimental.invoke<any>(name, msg, { buffers });
+  const [response, responseBuffers] = await experimental.invoke<any>(name, msg, {
+    buffers,
+    ...(timeoutMs !== undefined && { signal: AbortSignal.timeout(timeoutMs) }),
+  });
 
   if (response !== null && typeof response === "object" && "__error__" in response) {
     throw new Error(response.__error__);
